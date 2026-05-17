@@ -22,16 +22,18 @@
 #define __inline__ __inline
 #define PATH_MAX MAX_PATH
 #include "../win/getopt.h"
+#include <process.h>
+#include <intrin.h>
 #else
+#define _GNU_SOURCE 1
 #include <sys/time.h>
 #include <unistd.h>
 #include <getopt.h>
+#include <x86intrin.h>
 #endif
 
 #include <limits.h>
-#include <ctype.h>
 #include <inttypes.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,14 +41,14 @@
 #include <fcntl.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <math.h>
 
 #ifdef _WIN32
 #define IPV6STRICT
 #include <winsock2.h>
 #else
+#include <pthread.h>
 #include <netdb.h>
-#include <netinet/in.h> 
-#include <sys/socket.h> 
 #include <sys/mman.h>
 typedef int SOCKET;
 #define INVALID_SOCKET -1
@@ -224,7 +226,9 @@ typedef int SOCKET;
 #define ALL50 (ROW1 | ROW2 | ROW3 | ROW4 | ROW5 | \
                ROW6 | ROW7 | ROW8 | ROW9 | ROW10)
 
-#define INFIN 2000000000  /* immediate win value */
+#define INFIN 1000000000  /* immediate win value */
+
+#define ABORT -2147483647 /* signal to abort the search */
 
 #define MAXEXACT  64      /* max distance to infin for dtw database score  */
 #define MAX5PLY  148      /* max distance to infin for 5-pc database score */
@@ -234,6 +238,7 @@ typedef int SOCKET;
 typedef uint64_t u64;
 typedef int32_t  s32;
 typedef uint32_t u32;
+typedef int16_t  s16;
 typedef uint16_t u16;
 typedef uint8_t   u8;
 typedef u32     bool;
@@ -246,10 +251,11 @@ typedef int (*__compar_fn_t) (const void *, const void *);
 #define popcount (int)__popcnt64 
 __inline static u32 __builtin_ctzll(u64 x) {u32 i; _BitScanForward64(&i, x); return i;}
 __inline static u32 __builtin_clzll(u64 x) {u32 i; _BitScanReverse64(&i, x); return 63^i;}
-#define __builtin_prefetch(x,y) _mm_prefetch((const CHAR *)(x),_MM_HINT_T0)
 #define __builtin_bswap64(x) _byteswap_uint64(x)
 #pragma warning(disable: 4146) // unary minus operator applied to unsigned type
 #pragma warning(disable: 4267) // conversion from 'size_t' to 'int', possible loss of data
+#pragma warning(disable: 26451) // arithmetic overflow: using operator, then casting result
+#pragma warning(disable: 6053) // prior call to strncpy might not zero-terminate string
 #define strcasecmp _stricmp 
 #define strncasecmp _strnicmp 
 #define usleep(x) Sleep((x)/1000)
@@ -288,7 +294,6 @@ extern bool debug_info; /* whether to print extra debug info */
 
 #include "move.h"
 #include "book.h"
-#include "break.h"
 #include "end.h"
 #include "eval.h"
 #include "tt.h"

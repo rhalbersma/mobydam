@@ -28,6 +28,7 @@ typedef union {
         bool backreq : 1;
         bool cmdexit : 1;
         bool cmdend  : 1;
+        bool disconn : 1;
     };
     bool any;
 } mev;
@@ -52,5 +53,6 @@ extern int game_result;      /* from gameend */
 extern char pdn_format[];    /* pdn log filename format */
 
 extern bool verbose_info;    /* print verbose search info */
+extern int num_threads;      /* number of search threads to use */
 
 void poll_event(int wait);

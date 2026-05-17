@@ -59,40 +59,6 @@ static void strip_trailing(char *str)
     str[len] = '\0';
 }
 
-/* add piece list for one color to fen string */
-/* fen -> the fen string to construct */
-/* pieces = bit positions of the color's pieces */
-/* kings = bit positions of the kings on the board */
-static void add_fen(char *fen, u64 pieces, u64 kings)
-{
-    u64 pcbit;
-    int sq;
-
-    if (pieces == 0)
-    {
-        return;
-    }
-    fen += strlen(fen);
-    while (pieces != 0)
-    {
-        pcbit = pieces & -pieces;
-        pieces -= pcbit;
-        sq = conv_to_square(pcbit);
-        if ((pcbit & kings) != 0)
-        {
-            *fen++ = 'K';
-        }
-        if (sq >= 10)
-        {
-            *fen++ = sq/10 + '0';
-        }
-        *fen++ = sq%10 + '0';
-        *fen++ = ',';
-    }
-    /* remove last comma and terminate string */
-    *--fen = '\0';
-}
-
 /* recursive part of finding an n-ballot opening */
 /* startpos -> starting board position of game */
 /* bb -> current board */
@@ -154,10 +120,7 @@ static void write_pdninit(FILE *fp, bitboard *bb)
     if (bb_compare(bb, &brd) != EQUAL)
     {
         /* not the starting position, write FEN */
-        strcpy(str, (bb->side == W) ? "W:W" : "B:W");
-        add_fen(str, bb->white, bb->kings);
-        strcat(str, ":B");
-        add_fen(str, bb->black, bb->kings);
+        make_fen(str, bb);
         fprintf(fp, "[FEN \"%s\"]\n", str);
 
         /* see if it was a standard n-ballot opening */
@@ -254,7 +217,7 @@ void log_pdnstartstop(bitboard *bb)
     FILE *fp;
     char pdnfile[PATH_MAX];
     char hostname[33];
-    char eng[65], opp[65], nrmoves[10];
+    char eng[65], opp[65], nrmoves[12];
     char *result;
     struct tm *tmptr;
     int used;
@@ -325,7 +288,7 @@ void log_pdnstartstop(bitboard *bb)
         eng[0] = '\0';
         if (test_depth != 0 || test_time != 0) /* show test restrictions */
         {
-            sprintf(eng, " { depth limit = %d, time limit = %dms/move }",
+            sprintf(eng, " { depth limit = %d, time limit = %u ms/move }",
                     test_depth, test_time);
         }
         fprintf(fp, "[TimeControl \"%s%d\"]%s\n",
@@ -342,7 +305,7 @@ void log_pdnstartstop(bitboard *bb)
         fprintf(fp, "[GameType \"20\"]\n");
 
         write_pdnmoves(fp, bb);
-        fprintf(fp, "\n%s\n\n", result);
+        fprintf(fp, "\n*\n\n"); /* game separator */
 
         fclose(fp);
         pdnlog_inprog = FALSE;

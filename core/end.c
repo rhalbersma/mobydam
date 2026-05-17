@@ -21,7 +21,8 @@
 
 #include "core.h"
 
-u64 end_acc[7];                  /* access statistics */
+u64 end_err;                     /* error count */
+
 endhf *end_ref[EF*EF*EF*EF];     /* references to endgame file info */
 u32 combi_array[51][8];          /* combination lookup table */
 char enddb_dirs[PATH_MAX];       /* directory/ies of database files */
@@ -235,8 +236,9 @@ char end_amt[256] = {
 static int open_endfile(endhf *ep)
 {
     char *dbpath;
-
 #ifdef _WIN32
+    HANDLE hmap;
+
     if (ep->hf == INVALID_HANDLE_VALUE)     /* got error opening file before */
     {
         return 3;
@@ -247,6 +249,7 @@ static int open_endfile(endhf *ep)
         if (dbpath == NULL)
         {
             printf("open_endfile: %s not found\n", ep->name);
+            ep->hf = INVALID_HANDLE_VALUE;
             return 1;
         }
         ep->hf = CreateFile(dbpath, GENERIC_READ, FILE_SHARE_READ, NULL,
@@ -265,20 +268,19 @@ static int open_endfile(endhf *ep)
             ep->hf = INVALID_HANDLE_VALUE;
             return 2;
         }
-        ep->hmap = CreateFileMapping(ep->hf, NULL, PAGE_READONLY, 0, 0, ep->name);
-        if (ep->hmap == NULL)
+        hmap = CreateFileMapping(ep->hf, NULL, PAGE_READONLY, 0, 0, ep->name);
+        if (hmap == NULL)
         {
             printf("open_endfile: %s CreateFileMapping failed\n", ep->name);
             CloseHandle(ep->hf);
             ep->hf = INVALID_HANDLE_VALUE;
             return 3;
         }
-        ep->fptr = (u8 *) MapViewOfFile(ep->hmap, FILE_MAP_READ, 0, 0, 0);
+        ep->fptr = MapViewOfFile(hmap, FILE_MAP_READ, 0, 0, 0);
         if (ep->fptr == NULL)
         {
             printf("open_endfile: %s MapViewOfFile failed\n", ep->name);
-            CloseHandle(ep->hmap);
-            ep->hmap = NULL;
+            CloseHandle(hmap);
             CloseHandle(ep->hf);
             ep->hf = INVALID_HANDLE_VALUE;
             return 3;
@@ -310,17 +312,18 @@ static int open_endfile(endhf *ep)
         ret = fstat(ep->fd, &statbuf);
         if (ret != 0 || statbuf.st_size != ep->size)
         {
+            printf("open_endfile: %s wrong size\n", ep->name);
             close(ep->fd);
             ep->fd = -1;
-            printf("open_endfile: %s wrong size\n", ep->name);
             return 2;
         }
-        ep->fptr = (u8 *) mmap(NULL, ep->size, PROT_READ, MAP_SHARED, ep->fd, 0);
+        ep->fptr = mmap(NULL, ep->size, PROT_READ, MAP_SHARED, ep->fd, 0);
         if (ep->fptr == MAP_FAILED)
         {
             printf("open_endfile: %s mmap failed\n", ep->name);
             close(ep->fd);
             ep->fd = -1;
+            ep->fptr = NULL;
             return 3;
         }
         madvise(ep->fptr, ep->size, MADV_RANDOM);
@@ -400,13 +403,9 @@ static bool prep_db(bitboard *bb, u64 bitlist[], endhf **epp)
                    EF*EF*popcount(bitlist[KW]) +
                    EF*popcount(bitlist[MB]) +
                    popcount(bitlist[KB])];
-    if (*epp == NULL)
+    if (*epp == NULL || (*epp)->fptr == NULL)
     {
-        return FALSE;
-    }
-    if (open_endfile(*epp) != 0)
-    {
-        end_acc[0]++;
+        end_err++;
         return FALSE;
     }
     return TRUE;
@@ -426,15 +425,11 @@ bool endgame_dtw(bitboard *bb, int ply, s32 *valp)
     u32   ipos, li, idx;
     int   i, ofs;
 
-    if (enddb_dirs[0] == '\0')
-    {
-        return FALSE;               /* no endgame databases supplied */
-    }
     switch (popcount(bb->white | bb->black))
     {
     case 2:
     case 3:
-        if (!prep_db(bb, bitlist, &ep) || ep->fptr == NULL)
+        if (!prep_db(bb, bitlist, &ep))
         {
             return FALSE;           /* specific egdb file not found/error */
         }
@@ -451,27 +446,19 @@ bool endgame_dtw(bitboard *bb, int ply, s32 *valp)
         }
         if (ipos >= (u32) ep->size)
         {
-            end_acc[0]++;
+            end_err++;
             return FALSE;
         }
         c = ep->fptr[ipos];
         break;
 
     case 4:
-#ifdef _WIN32
-        if (end_ref[0]->hf == INVALID_HANDLE_VALUE)
-#else
-        if (end_ref[0]->fd == -1)
-#endif
+        if (end_ref[0]->fptr == NULL)
         {
-            return FALSE;           /* 4-pc index file not available */
-        }
-        if (open_endfile(end_ref[0]) != 0 || end_ref[0]->fptr == NULL)
-        {
-            end_acc[0]++;           /* can't open 4-pc index file */
+            end_err++;              /* can't open 4-pc index file */
             return FALSE;
         }
-        if (!prep_db(bb, bitlist, &ep) || ep->fptr == NULL)
+        if (!prep_db(bb, bitlist, &ep))
         {
             return FALSE;           /* specific egdb file not found/error */
         }
@@ -492,9 +479,10 @@ bool endgame_dtw(bitboard *bb, int ply, s32 *valp)
         if (li > 0)
         {
             pb = &end_ref[0]->fptr[ep->idx*73242 + li*3 - 3];
-            if (pb > end_ref[0]->fptr + end_ref[0]->size - 3)
+            pz = end_ref[0]->fptr + end_ref[0]->size - 3;
+            if (pb > pz)
             {
-                end_acc[0]++;       /* 4-pc index bounds check failure */
+                end_err++;          /* 4-pc index bounds check failure */
                 return FALSE;
             }
             idx  = *pb++;           /* get 3-byte index, is little-endian */
@@ -506,7 +494,7 @@ bool endgame_dtw(bitboard *bb, int ply, s32 *valp)
         do {
             if (pb >= pz)
             {
-                end_acc[0]++;       /* bounds check failure */
+                end_err++;          /* bounds check failure */
                 return FALSE;
             }
             c = *pb++;
@@ -514,7 +502,7 @@ bool endgame_dtw(bitboard *bb, int ply, s32 *valp)
             {
                 if (pb >= pz - 1)
                 {
-                    end_acc[0]++;
+                    end_err++;
                     return FALSE;
                 }
                 ofs -= *pb++ + 1;   /* repeat count */
@@ -524,7 +512,7 @@ bool endgame_dtw(bitboard *bb, int ply, s32 *valp)
             {
                 if (pb >= pz)
                 {
-                    end_acc[0]++;
+                    end_err++;
                     return FALSE;
                 }
                 ofs -= *pb++ + 1;   /* draw repeat count */
@@ -556,7 +544,6 @@ bool endgame_dtw(bitboard *bb, int ply, s32 *valp)
     {
         *valp = -INFIN - i + ply;   /* distance to loss */
     }
-    end_acc[ep->pccount]++;
     return TRUE;
 }
 
@@ -600,11 +587,7 @@ bool endgame_wdl(bitboard *bb, s32 *valp)
 
     static u32 pow3[] = { 1, 3, 9, 27, 81 };
 
-    if (enddb_dirs[0] == '\0')
-    {
-        return FALSE;                   /* no endgame databases supplied */
-    }
-    if (!prep_db(bb, bitlist, &ep) || ep->fptr == NULL)
+    if (!prep_db(bb, bitlist, &ep))
     {
         return FALSE;                   /* specific egdb file not found/error */
     }
@@ -660,7 +643,7 @@ bool endgame_wdl(bitboard *bb, s32 *valp)
     pz = ep->fptr + ep->size;           /* end of file marker */
     if (blkptr > pz - ep->idx)
     {
-        end_acc[0]++;
+        end_err++;
         return FALSE;
     }
     pb = ep->fptr + *blkptr++;          /* find start of segment */
@@ -674,7 +657,7 @@ bool endgame_wdl(bitboard *bb, s32 *valp)
     do {
         if (pb >= pz)                   /* bounds check */
         {
-            end_acc[0]++;
+            end_err++;
             return FALSE;
         }
         cval = *pb++;
@@ -688,7 +671,7 @@ bool endgame_wdl(bitboard *bb, s32 *valp)
             {
                 if (pb >= pz)
                 {
-                    end_acc[0]++;
+                    end_err++;
                     return FALSE;
                 }
                 i -= *pb++*5;           /* next byte has repeat count */
@@ -705,7 +688,7 @@ bool endgame_wdl(bitboard *bb, s32 *valp)
             {
                 if (pb >= pz)
                 {
-                    end_acc[0]++;
+                    end_err++;
                     return FALSE;
                 }
                 i -= *pb++*5;           /* next byte has repeat count */
@@ -722,7 +705,7 @@ bool endgame_wdl(bitboard *bb, s32 *valp)
             {
                 if (pb >= pz)
                 {
-                    end_acc[0]++;
+                    end_err++;
                     return FALSE;
                 }
                 i -= *pb++*5;           /* next byte has repeat count */
@@ -737,7 +720,7 @@ bool endgame_wdl(bitboard *bb, s32 *valp)
         {
             if (pb >= pz - 1)
             {
-                end_acc[0]++;
+                end_err++;
                 return FALSE;
             }
             i -= *pb++*5;               /* next byte has repeat count */
@@ -778,7 +761,6 @@ bool endgame_wdl(bitboard *bb, s32 *valp)
             *valp -= __builtin_ctzll(pos)/5;
         }
     }
-    end_acc[ep->pccount]++;
     return TRUE;
 }
 
@@ -792,6 +774,13 @@ bool endgame_value(bitboard *bb, int ply, s32 *valp)
     movelist list;
     int  pcnt, m;
     s32  best, score;
+
+    if (bb->white == 0 || bb->black == 0)
+    {
+        /* side to move has no pieces left */
+        *valp = -INFIN + ply;
+        return TRUE;
+    }
 
     /* check DTW endgame database */
     pcnt = popcount(bb->white | bb->black);
@@ -847,7 +836,9 @@ void check_enddb(void)
 {
     endhf *ep;
     u16 crc, x;
-    int i, n, ret, total, correct;
+    int i, n, total, correct;
+
+    fprintf(stderr, "checking endgame databases... one moment please...\n");
 
     total = correct = 0;
     for (i = 0; i < elements(end_ref); i++)
@@ -856,14 +847,8 @@ void check_enddb(void)
         if (ep != NULL)
         {
             total++;
-            ret = open_endfile(ep);
-            if (ret == 0)
+            if (ep->fptr != NULL)
             {
-                if (ep->fptr == NULL)
-                {
-                    printf("check_enddb: %s not mmap'ed\n", ep->name);
-                    continue; /* with next file */
-                }
                 /* file integrity check using CRC16 algorithm, variant: */
                 /* width=16 poly=0x1021 init=0xffff refin=false refout=false */
                 /* xorout=0x0000 check=0x29b1 name="CRC-16/CCITT-FALSE" */
@@ -878,19 +863,27 @@ void check_enddb(void)
                 {
                     printf("check_enddb: %s wrong crc %04x, expected %04x\n",
                            ep->name, crc, ep->crc);
-                    continue; /* with next file */
+                    ep->fptr = NULL; /* prevent use of corrupt file */
                 }
-                printf("%s OK\n", ep->name);
-                correct++;
+                else
+                {
+                    printf("%s OK\n", ep->name);
+                    correct++;
+                }
+                fflush(stdout);
             }
         }
-        fflush(stdout);
     }
     fprintf(stderr, "%d out of %d db files present and correct\n",
             correct, total);
+    if (correct != total)
+    {
+        fprintf(stderr, "check engine logfile for details\n");
+    }
 }
 
 /* initialize the endgame databases for use */
+/* dirs = directory/ies of endgame database files */
 void init_enddb(char *dirs)
 {
     endhf *ep;
@@ -933,7 +926,7 @@ void init_enddb(char *dirs)
         ep->matofs = mw + 2*kw - mb - 2*kb;
         end_ref[EF*EF*EF*mw + EF*EF*kw + EF*mb + kb] = ep;
         total[ep->pccount]++;
-        if (locate_dbfile(enddb_dirs, ep->name) != NULL)
+        if (open_endfile(ep) == 0)
         {
             present[ep->pccount]++;
         }
@@ -942,11 +935,11 @@ void init_enddb(char *dirs)
     {
         if (present[i] == total[i])
         {
-            printf("all %d-piece db files present\n", i);
+            printf("all %d-piece db files loaded\n", i);
         }
         else
         {
-            printf("init_enddb: %d out of %d %d-piece db files not found\n",
+            printf("init_enddb: %d out of %d %d-piece db files not loaded\n",
                    total[i] - present[i], total[i], i);
         }
     }

@@ -35,7 +35,7 @@ char db_path[PATH_MAX];          /* constructed path of database file */
 /* efficient move generation: diagonally adjacent squares */
 /* are always shifts of -6/-5/+5/+6, independent of rank */
 
-char bitpos2square[54] = { /* bit position to square number */
+char bitpos2square[64] = { /* bit position to square number */
    1,  2,  3,  4,  5,
  6,  7,  8,  9, 10,    0,
   11, 12, 13, 14, 15,
@@ -45,10 +45,12 @@ char bitpos2square[54] = { /* bit position to square number */
   31, 32, 33, 34, 35,
 36, 37, 38, 39, 40,    0,
   41, 42, 43, 44, 45,
-46, 47, 48, 49, 50
+46, 47, 48, 49, 50,
+   0,  0,  0,  0,  0,
+ 0,  0,  0,  0,  0
 };
 
-u64 square2bitfield[51] = { 0, /* square number to bitfield */
+u64 square2bitfield[52] = { 0, /* square number to bitfield */
   S01, S02, S03, S04, S05,
 S06, S07, S08, S09, S10,
   S11, S12, S13, S14, S15,
@@ -58,7 +60,7 @@ S26, S27, S28, S29, S30,
   S31, S32, S33, S34, S35,
 S36, S37, S38, S39, S40,
   S41, S42, S43, S44, S45,
-S46, S47, S48, S49, S50
+S46, S47, S48, S49, S50,   0
 };
 
 /* convert square number to bitfield */
@@ -66,7 +68,7 @@ S46, S47, S48, S49, S50
 /* returns: bitfield with corresponding bit set */
 u64 conv_to_bit(int square)
 {
-    return square2bitfield[square];
+    return square2bitfield[min(square, 51)];
 }
 
 /* convert bitfield to square number */
@@ -178,7 +180,7 @@ bool setup_fen(bitboard *bb, char *fen)
         fprintf(stderr, "Invalid FEN, colon for piece list\n");
         return FALSE;
     }
-    pc = pos = 0;
+    pos = 0;
     do {
         fen++;
         if (*fen == 'W')
@@ -189,10 +191,13 @@ bool setup_fen(bitboard *bb, char *fen)
         {
             pc = MB;
         }
+        else if (*fen == ':')
+        {
+            continue; /* empty section */
+        }
         else
         {
-            fprintf(stderr, "Invalid FEN, color of piece list\n");
-            return FALSE;
+            break; /* invalid piece color or end of fen */
         }
         do {
             delimiter = fen;
@@ -210,6 +215,10 @@ bool setup_fen(bitboard *bb, char *fen)
             else if (*delimiter != '-')
             {
                 pc = toman[pc]; /* make it a man of the current color */
+            }
+            if (*fen < '0' || *fen > '9')
+            {
+                break; /* invalid piece type or end of section */
             }
             nextpos = pos;
             pos = 0;
@@ -267,6 +276,51 @@ bool setup_fen(bitboard *bb, char *fen)
         return FALSE;
     }
     return TRUE;
+}
+
+/* add piece list for one color to fen string */
+/* fen -> the fen string to construct */
+/* pieces = bit positions of the color's pieces */
+/* kings = bit positions of the kings on the board */
+static void add_fen(char *fen, u64 pieces, u64 kings)
+{
+    u64 pcbit;
+    int sq;
+
+    if (pieces == 0)
+    {
+        return;
+    }
+    fen += strlen(fen);
+    while (pieces != 0)
+    {
+        pcbit = pieces & -pieces;
+        pieces -= pcbit;
+        sq = conv_to_square(pcbit);
+        if ((pcbit & kings) != 0)
+        {
+            *fen++ = 'K';
+        }
+        if (sq >= 10)
+        {
+            *fen++ = sq/10 + '0';
+        }
+        *fen++ = sq%10 + '0';
+        *fen++ = ',';
+    }
+    /* remove last comma and terminate string */
+    *--fen = '\0';
+}
+
+/* make a fen string from a bitboard */
+/* out: fen -> the fen string to construct, must be at least 210 chars */
+/* bb -> current board */
+void make_fen(char *fen, bitboard *bb)
+{
+    strcpy(fen, (bb->side == W) ? "W:W" : "B:W");
+    add_fen(fen, bb->white, bb->kings);
+    strcat(fen, ":B");
+    add_fen(fen, bb->black, bb->kings);
 }
 
 /* get a move's captured pieces */
@@ -435,41 +489,57 @@ void print_move_long(movelist *listptr, int m)
     fputs(mvstr, stdout);
 }
 
-/* print diagram of board in ascii graphics */
+/* print diagram of board in ascii graphics to string */
+/* str -> destination string, must be at least 235 chars */
 /* bb -> current board */
-void print_board(bitboard *bb)
+/* returns: nr. of chars written, excluding nul */
+int sprint_board(char *str, bitboard *bb)
 {
     u64 pcbit;
-    int x, y;
+    int x, y, len = 0;
 
     for (y = 0; y < 10; y++)
     {
         if (y%2 == 0)
         {
-            printf("  ");
+            len += sprintf(&str[len], "  ");
         }
         for (x = 1; x <= 5; x++)
         {
             pcbit = conv_to_bit(5*y + x);
             if ((bb->white & pcbit) != 0)
             {
-                printf("   %c", ((bb->kings & pcbit) != 0) ? 'W' : 'w');
+                len += sprintf(&str[len], "   %c",
+                               ((bb->kings & pcbit) != 0) ? 'W' : 'w');
             }
             else if ((bb->black & pcbit) != 0)
             {
-                printf("   %c", ((bb->kings & pcbit) != 0) ? 'B' : 'b');
+                len += sprintf(&str[len], "   %c",
+                               ((bb->kings & pcbit) != 0) ? 'B' : 'b');
             }
             else
             {
-                printf("   .");
+                len += sprintf(&str[len], "   .");
             }
         }
         if (y == 9)
         {
-            printf("   (%c to move)", (bb->side == W) ? 'w' : 'b');
+            len += sprintf(&str[len], "   (%c to move)",
+                           (bb->side == W) ? 'w' : 'b');
         }
-        printf("\n");
+        len += sprintf(&str[len], "\n");
     }
+    return len;
+}
+
+/* print diagram of board in ascii graphics */
+/* bb -> current board */
+void print_board(bitboard *bb)
+{
+    char str[235];
+
+    sprint_board(str, bb);
+    fputs(str, stdout);
 }
 
 /* determine draw by repetition or aimless king moves, using rules from */
@@ -556,11 +626,19 @@ bool is_draw(bitboard *startbb, int ply, char *descr)
             return FALSE;
         }
         bb = bb->parent;       /* now seeing previous opponent's move */
+        if (bb == NULL)        
+        {
+            return FALSE;
+        }
         if (bb->moveinfo != 0) /* stop at capture or man move */
         {                      /* (is always set in final board of chain) */
             return FALSE;
         }
         bb = bb->parent;       /* now seeing previous own move */
+        if (bb == NULL)        
+        {
+            return FALSE;
+        }
         m++;                   /* count the whole-moves */
         if (bb->white == startbb->white &&
             bb->black == startbb->black &&

@@ -1,0 +1,22 @@
+A note about CPU support:
+
+Moby Dam uses the Intel/AMD 64-bit instruction set, including the POPCNT
+instruction, supported since Intel first generation "Nehalem" (Core i) and
+AMD "Barcelona" (K10) processors, dating from about 2008.
+Moby Dam will not work on older generation CPUs.
+
+
+A note about memory handling:
+
+Moby Dam tries to use the Windows Large Page Support for the transposition
+table memory to improve performance. For this to work, the program must be run
+as administrator, and the user's account must previously have been granted the
+"Lock Pages in Memory" privilege in the Group Policy Editor.
+If these conditions are met, it improves speed by about 10-20%, and a line in
+the engine log file will say "tt allocated with large pages."
+If these conditions are not met, regular memory pages are allocated for the
+transposition table.
+
+The Linux version of Moby Dam uses the Transparent Hugepage Support of the
+kernel; no special preparations are necessary. Its use is not noted in the
+engine log file.

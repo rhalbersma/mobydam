@@ -31,14 +31,13 @@ typedef struct {                 /* end game info file structure */
     int   matofs;
 #ifdef _WIN32
     HANDLE hf;
-    HANDLE hmap;
 #else
     int   fd;
 #endif
     u8    *fptr;
 } endhf;
 
-extern u64 end_acc[7];         /* access counts per piececount, and errors */
+extern u64 end_err;              /* error count */
 
 extern bool endgame_dtw(bitboard *bb, int ply, s32 *valp);
 extern bool endgame_wdl(bitboard *bb, s32 *valp);

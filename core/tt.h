@@ -35,17 +35,22 @@
 }
 
 typedef struct {
-    u32 ttsig;
-    s32 score;
-    u64 depth      :  8;
-    u64 alphabound :  1;
-    u64 betabound  :  1;
-    u64 bestmove   : 54;
+    u64 ttsig;
+    union {
+        struct {
+             u8 alphabound: 1;
+             u8 betabound : 1;
+             u8 depth;
+            u16 bestmove;
+            s32 score;
+        };
+        u64 data;
+    };
 } ttentry;
 
 extern void flush_tt(void);
 extern void wipe_tt(void);
-extern bool init_tt(u32 exp);
-extern bool probe_tt(bitboard *bb, int ply, int depth, s32 alpha, s32 beta, s32 *scoreptr, u64 *bestptr);
-extern void store_tt(bitboard *bb, int ply, int depth, s32 alpha, s32 beta, s32 score, u64 bestmove);
-extern void print_pv(bitboard *ply0mvptr);
+extern bool init_tt(u64 ttentries);
+extern bool probe_tt(bitboard *bb, int ply, int depth, s32 alpha, s32 beta, s32 *scoreptr, int *bestptr);
+extern void store_tt(bitboard *bb, int ply, int depth, s32 alpha, s32 beta, s32 score, int bestmove);
+extern int sprint_pv(char *str, bitboard *ply0mvptr);

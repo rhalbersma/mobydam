@@ -1,6 +1,6 @@
 while read DEPTH POSITION
 do
-        perftval -c $DEPTH "$POSITION"
+        perftval "$@" -c $DEPTH "$POSITION"
         [ $? = 0 ] || exit
 done <<!
 6 B:W6,9,10,11,20,21,22,23,30,K31,33,37,41,42,43,44,46:BK17,K24

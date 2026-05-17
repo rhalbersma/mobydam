@@ -33,9 +33,12 @@ bool debug_info;               /* print extra debug info */
 
 char com_buf[2][COMBUFLEN];    /* incoming message buffer */
 char tcp_host[2][256] = { "localhost", "localhost" };
-char tcp_port[2][16] = { "27531", "27532" };
+char tcp_port[2][256] = { "27531", "27532" };
 SOCKET conn_sock[2] = { INVALID_SOCKET, INVALID_SOCKET };
+char *eng_str[2] = { "first", "second" };
 int game_state[2];
+char eng_name[2][32] = { "MatchMaker                      ",
+                         "MatchMaker                      " };
 int game_moves = 80;
 char game_time[4] = "999";
 int game_number;
@@ -51,7 +54,7 @@ static void sockerror(char *str)
     FormatMessage(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS |
                   FORMAT_MESSAGE_MAX_WIDTH_MASK, NULL,
                   WSAGetLastError(), MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
-                  (LPSTR) msg, sizeof msg, NULL);
+                  msg, sizeof msg, NULL);
     fprintf(stderr, "%s: %s\n", str, msg);
 }
 #endif
@@ -100,9 +103,15 @@ static void rcv_dxpmsg(int engine, char *combuf)
     switch (combuf[0])              /* message header */
     {
     case 'A':                       /* gameacc */
+        memcpy(&eng_name[engine][0], &combuf[1], 32); /* save name */
         if (combuf[33] == '0')
         {
             game_state[engine] = INPROG;
+        }
+        else
+        {
+            printf("%s engine rejected gamereq, reason=%c\n",
+                   eng_str[engine], combuf[33]);
         }
         break;
     case 'M':                       /* move */
@@ -135,6 +144,15 @@ static void rcv_dxpmsg(int engine, char *combuf)
             }
             result_counts[reason]++;
         }
+        if (combuf[2] != '0')
+        {
+            printf("%s engine sent gameend with stopcode %c\n",
+                   eng_str[engine], combuf[2]);
+        }
+        break;
+    case 'C':                       /* chat */
+        /* pass on to other side */
+        tcp_send(1 - engine, combuf, strlen(combuf) + 1);
         break;
     default:
         break;
@@ -148,8 +166,8 @@ static void rcv_dxpmsg(int engine, char *combuf)
 /* len = stream data length */
 static void rcv_stream(int engine, char *buf, int len)
 {
-	int i;
-	size_t comlen;
+    int i;
+    size_t comlen;
     char *combuf;
 
     debugf("%d bytes stream input '%.*s'\n", len, len, buf);
@@ -231,8 +249,7 @@ static void poll_event(int wait)
             }
             else if (len == 0)
             {
-                printf("%s engine closed connection\n",
-                       (engine == 0) ? "first" : "second");
+                printf("%s engine closed connection\n", eng_str[engine]);
                 closesocket(conn_sock[engine]);
                 conn_sock[engine] = INVALID_SOCKET;
             }
@@ -330,7 +347,9 @@ static void make_gamereq(char *msg, bitboard *bb)
 /* firstmover = engine (0 or 1) to make first move */
 static void one_game(char *msg, int firstmover)
 {
-    /* first set up the side that moves second */
+    /* first set up the side that moves second, */
+    /* passing the other side's name (if known already) */
+    memcpy(&msg[3], &eng_name[firstmover][0], 32);
     msg[35] = 'W' + 'Z' - msg[43];
     tcp_send(1 - firstmover, msg, strlen(msg) + 1);
     do {
@@ -338,7 +357,9 @@ static void one_game(char *msg, int firstmover)
         poll_event(1000);
     } while (game_state[1 - firstmover] != INPROG);
 
-    /* then set up the side that moves first */
+    /* then set up the side that moves first, */
+    /* passing the other side's name */
+    memcpy(&msg[3], &eng_name[1 - firstmover][0], 32);
     msg[35] = msg[43];
     tcp_send(firstmover, msg, strlen(msg) + 1);
     do {
@@ -354,9 +375,13 @@ static void one_game(char *msg, int firstmover)
     } while (game_state[0] != IDLE || game_state[1] != IDLE);
     printf("game %d finished\n", game_number);
 
-    printf("results for first engine: +%d -%d =%d ?%d\n",
+    printf("results for first engine: +%d -%d =%d ?%d %.1lf%%\n",
            result_counts[3], result_counts[1], 
-           result_counts[2], result_counts[0]);
+           result_counts[2], result_counts[0],
+           /* result as a percentage */
+           (2*result_counts[3] + result_counts[2] + result_counts[0]) * 100.0
+               / (2*game_number));
+           /* assuming unknown result "?" is a draw */
 }
 
 /* the program entry point */
@@ -364,10 +389,12 @@ int main(int argc, char *argv[])
 {
     FILE *fp;
     bitboard brd;
-    int opt, port, i;
+    int opt, i;
     bool ok;
     char line[PATH_MAX];
     char msg[COMBUFLEN];
+    char *p;
+
 #ifdef _WIN32
     WSADATA wsadata;
     int result;
@@ -382,7 +409,7 @@ int main(int argc, char *argv[])
 
     while (TRUE)
     {
-        opt = getopt(argc, argv, "m:t:c:p:");
+        opt = getopt(argc, argv, "m:t:1:2:");
         if (opt == -1)
         {
             break; /* done */
@@ -401,23 +428,31 @@ int main(int argc, char *argv[])
                 game_time[0] = '0';
             }
             break;
-        case 'c':
-            strcpy(tcp_host[0], optarg);
-            break;
-        case 'p':
-            port = atoi(optarg);
-            sprintf(tcp_port[0], "%d", port);
-            sprintf(tcp_port[1], "%d", port + 1);
+        case '1':
+        case '2':
+            i = opt - '1';
+            strcpy(line, optarg);
+            p = strchr(line, ':');
+            if (p == NULL)
+            {
+                sscanf(line, "%s", tcp_host[i]); /* just the hostname */
+                break;
+            }
+            if (p == line)
+            {
+                sscanf(line, ":%s", tcp_port[i]); /* just the :port */
+                break;
+            }
+            *p = ' ';
+            sscanf(line, "%s %s", tcp_host[i], tcp_port[i]); /* both */
             break;
         default:
-            printf("Usage: %s [-m n] [-t n] [-c host] [-p n] matchfile\n", argv[0]);
+            printf("Usage: %s [-m n] [-t n] [-1 host:port] [-2 host:port] matchfile\n", argv[0]);
             printf("  -m n = moves per game (default: 80)\n"
                    "  -t n = time per game (minutes) (default: 999)\n"
                    "         (may be a fraction, e.g. 2.5 or .17, if engines support it)\n"
-                   "  -c host = hostname of first engine (default: localhost)\n"
-                   "         second engine is always localhost\n"
-                   "  -p n = port number of first engine (default: 27531)\n"
-                   "         second engine uses port n+1\n"
+                   "  -1 host:port = hostname and port of first engine (default: localhost:27531)\n"
+                   "  -2 host:port = hostname and port of second engine (default: localhost:27532)\n"
                    "  matchfile = contains the starting FENs for the match\n");
             exit(EXIT_FAILURE);
         }
@@ -454,11 +489,8 @@ int main(int argc, char *argv[])
     printf("connected to second engine %s port %s\n", 
            tcp_host[1], tcp_port[1]);
 
-    /* terminate any leftover game still in progress */
-    send_gameend(0, 0, 0);
-    send_gameend(1, 0, 0);
-    usleep(100000);
-    poll_event(0); /* eat any received gameends */
+    result_counts[0] = result_counts[1] = 0;
+    result_counts[2] = result_counts[3] = 0;
 
     i = 0;
     while (fgets(line, sizeof line, fp) != NULL)

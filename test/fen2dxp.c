@@ -21,6 +21,8 @@
 
 #include "test.h"
 
+bool debug_info = FALSE;
+
 /* convert board position to dxp GAMEREQ message */
 /* bb -> the board */
 static void print_gamereq(bitboard *bb)

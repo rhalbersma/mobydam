@@ -21,61 +21,22 @@
 
 #include "core.h"
 
-/* the feature names */
-#define KINGS 0
-#define DEVEL 1
-#define TEMPO 2
-#define CENTR 3
-#define CLASS 4
-#define GOLDN 5
-#define FLOCK 6
-#define CLOCK 7
-#define LLOCK 8
-#define RLOCK 9
-#define DISTR 10
-#define OUT22 11
-#define OUT24 12
-
-#define PHASES  4
-
-typedef struct {
-    char weight[PHASES];
-} featentry;
-
-featentry feat[] = {    /* the features and weights per game phase */
-    /*    phase:    0   1   2   3 */
-    /* KINGS */ {{ 14, 14, 14, 14 }},
-    /* DEVEL */ {{ 12, 11,  8,  2 }},
-    /* TEMPO */ {{  4,  5,  6, 11 }},
-    /* CENTR */ {{ 10, 11, 12, 12 }},
-    /* CLASS */ {{  9,  9, 10, 10 }},
-    /* GOLDN */ {{ 13, 13,  4,  9 }},
-    /* FLOCK */ {{ 13, 13, 13, 13 }},
-    /* CLOCK */ {{ 17, 17, 17, 17 }},
-    /* LLOCK */ {{ 16, 16, 16, 16 }},
-    /* RLOCK */ {{ 15, 15, 15, 15 }},
-    /* DISTR */ {{ 11, 11, 12,  4 }},
-    /* OUT22 */ {{ 13, 10,  3,  1 }},
-    /* OUT24 */ {{ 13, 11, 11,  6 }},
-};
-
-s32 king_val[PHASES] = /* a king is valued at VAL_MAN plus: */
-{ 4*VAL_MAN/3, 7*VAL_MAN/3, 7*VAL_MAN/3, 7*VAL_MAN/3 };
-
-u64 eval_count;                /* nr. of board evaluations */
+u16 idx_p[IDXSZ];                 /* pattern indexing table */
+s16 tbl_pat[PHASES][9*PATSZ];     /* integer pattern weights */
+s16 tbl_feat[PHASES][FEATSZ];     /* integer feature weights */
 
 /* get the game phase */
-/* pcnt = piece count */
+/* bb -> current board */
 /* returns: the game phase (0-3) */
 /* 0 for  >=32 pieces */
 /* 1 for 24-31 pieces */
 /* 2 for 16-23 pieces */
 /* 3 for  <=15 pieces */
-int game_phase(int pcnt)
+static int game_phase(bitboard *bb)
 {
     int phase;
 
-    phase = 4 - pcnt/8;
+    phase = 4 - popcount(bb->white | bb->black)/8;
     phase = min(phase, 3);
     phase = max(phase, 0);
     return phase;
@@ -84,221 +45,280 @@ int game_phase(int pcnt)
 /* evaluate current board position */
 /* bb -> current board */
 /* returns: evaluation score for side to move */
-/* please excuse the mixing of bools and ints */
 s32 eval_board(bitboard *bb)
 {
     u64 wm, bm, wk, bk;
-    s32 score, ftval, tempo;
+    s32 score, pieces, ftval;
     int phase;
 
-    eval_count++;
-    phase = game_phase(popcount(bb->white | bb->black));
+    phase = game_phase(bb);
+    score = 0;
 
     /* material */
-    score = VAL_MAN*(popcount(bb->white) - popcount(bb->black));
 
-    /* breakthroughs */
-    score += eval_break(bb);
+    /* using fixed men (and kings) values, not the */
+    /* calculated feature weights which seem way too low */
+    pieces = popcount(bb->white) - popcount(bb->black);
+    ftval = pieces*VAL_MAN;
+    debugf("PIECES %d %d\n", pieces, ftval);
+    score += ftval;
 
-    /* kings: material and strategic lines/squares */
-    ftval = 0;
     if (bb->kings != 0)
     {
+        static s32 kingval[PHASES] = /* a king is valued at VAL_MAN plus: */
+            { 4*VAL_MAN/3, 7*VAL_MAN/3, 7*VAL_MAN/3, 7*VAL_MAN/3 };
+
         wk = bb->white & bb->kings;
         bk = bb->black & bb->kings;
-        score += king_val[phase]*(popcount(wk) - popcount(bk));
-        if (wk != 0 && bk != 0)
-        {
-            /* both sides have kings; reduce the score, because a draw is */
-            /* more likely now. (this also discourages allowing mutual */
-            /* breakthroughs when ahead) */
-            score = score/2;
-        }
-        ftval +=
-            1*popcount(wk & (S01 | S05 | S07 | S11 | S12 | S17 | S18 | S22 |
-                             S29 | S33 | S34 | S39 | S40 | S44 | S45 | S46 |
-                             S50)) +
-            2*popcount(wk & (S01 | S04 | S05 | S06 | S10 | S14 | S15 | S19 |
-                             S23 | S28 | S32 | S36 | S37 | S41 | S46 | S47 |
-                             S50));
-        ftval -=
-            1*popcount(bk & (R01 | R05 | R07 | R11 | R12 | R17 | R18 | R22 |
-                             R29 | R33 | R34 | R39 | R40 | R44 | R45 | R46 |
-                             R50)) +
-            2*popcount(bk & (R01 | R04 | R05 | R06 | R10 | R14 | R15 | R19 |
-                             R23 | R28 | R32 | R36 | R37 | R41 | R46 | R47 |
-                             R50));
-        score += ftval << feat[KINGS].weight[phase];
+        pieces = popcount(wk) - popcount(bk);
+        ftval = pieces*kingval[phase];
+        debugf("KINGS %d %d\n", pieces, ftval);
+        score += ftval;
     }
-    debugf("KINGS %d\n", ftval);
 
     wm = bb->white & ~bb->kings;
     bm = bb->black & ~bb->kings;
 
-    /* development of the rear */
-    ftval = 0;
-    ftval +=
-        1*popcount(wm & (S36 | S45)) -
-        1*popcount(wm & (S44 | S46)) -
-        2*popcount(wm & (S41 | S50));
-    ftval -=
-        1*popcount(bm & (R36 | R45)) -
-        1*popcount(bm & (R44 | R46)) -
-        2*popcount(bm & (R41 | R50));
-    score += ftval << feat[DEVEL].weight[phase];
-    debugf("DEVEL %d\n", ftval);
+    /* features */
 
-    /* tempo: degree of advancement */
-    ftval = 0;
-    ftval +=
-        1*popcount(wm & (ROW9 | ROW7 | ROW5 | ROW3)) +
-        2*popcount(wm & (ROW8 | ROW7 | ROW4 | ROW3)) +
-        4*popcount(wm & (ROW6 | ROW5 | ROW4 | ROW3)) +
-        8*popcount(wm & (ROW2));
-    ftval -=
-        1*popcount(bm & (ROB9 | ROB7 | ROB5 | ROB3)) +
-        2*popcount(bm & (ROB8 | ROB7 | ROB4 | ROB3)) +
-        4*popcount(bm & (ROB6 | ROB5 | ROB4 | ROB3)) +
-        8*popcount(bm & (ROB2));
-    score += ftval << feat[TEMPO].weight[phase];
-    debugf("TEMPO %d\n", ftval);
-    tempo = ftval;
-
-    /* occupation of center */
-    ftval = 0;
-    ftval +=
-        1*popcount(wm & (S27 | S28 | S34 | S37 | S38 | S39)) +
-        2*popcount(wm & (S28 | S29 | S32 | S33));
-    ftval -=
-        1*popcount(bm & (R27 | R28 | R34 | R37 | R38 | R39)) +
-        2*popcount(bm & (R28 | R29 | R32 | R33));
-    score += ftval << feat[CENTR].weight[phase];
-    debugf("CENTR %d\n", ftval);
-
-    /* "classical" configuration */
-    ftval = 0;
-    if ((wm & (S29 | S32)) == S32)
-    {
-        ftval += 2*((wm & S28) != 0) +
-            ((wm & (S27 | S28)) == (S27 | S28)) +
-            (((wm | bm) & S28) == 0);
-        /* pos. tempo diff (white more advanced) reduces classical value */
-        if (tempo > 0)
-        {
-            ftval -= tempo;
-        }
-    }
-    if ((bm & (R29 | R32)) == R32)
-    {
-        ftval -= 2*((bm & R28) != 0) +
-            ((bm & (R27 | R28)) == (R27 | R28)) +
-            (((bm | wm) & R28) == 0);
-        /* neg. tempo diff (black more advanced) reduces classical value */
-        if (tempo < 0)
-        {
-            ftval -= tempo;
-        }
-    }
-    score += ftval << feat[CLASS].weight[phase];
-    debugf("CLASS %d\n", ftval);
-
-    /* "kroonschijf", golden piece */
-    ftval = 0;
-    ftval += ((wm & S48) != 0);
-    ftval -= ((bm & R48) != 0);
-    score += ftval << feat[GOLDN].weight[phase];
-    debugf("GOLDN %d\n", ftval);
-
-    /* "hekstelling", fork lock */
-    ftval = 0;
-    ftval += (((wm & (S26 | S27 | S31 | S36)) | (bm & (S16 | S18)))
-                     == (S26 | S27 | S31 | S36 | S16 | S18) &&
-                     popcount(bm & (S22 | S23 | S28)) == 1);
-    ftval -= (((bm & (R26 | R27 | R31 | R36)) | (wm & (R16 | R18)))
-                     == (R26 | R27 | R31 | R36 | R16 | R18) &&
-                     popcount(wm & (R22 | R23 | R28)) == 1);
-    score += ftval << feat[FLOCK].weight[phase];
-    debugf("FLOCK %d\n", ftval);
-
-    /* "kettingstelling", chain lock */
-    ftval = 0;
-    ftval -= (((wm & (S27 | S28 | S29)) | (bm & (S22 | S23 | S27 | S29)))
-                     == (S22 | S23 | S28));
-    ftval += (((bm & (R27 | R28 | R29)) | (wm & (R22 | R23 | R27 | R29)))
-                     == (R22 | R23 | R28));
-    ftval -= (((wm & (S28 | S29 | S30)) | (bm & (S23 | S24 | S28 | S30)))
-                     == (S23 | S24 | S29));
-    ftval += (((bm & (R28 | R29 | R30)) | (wm & (R23 | R24 | R28 | R30)))
-                     == (R23 | R24 | R29));
-    score += ftval << feat[CLOCK].weight[phase];
-    debugf("CLOCK %d\n", ftval);
-
-    /* "lange vleugel opsluiting", left-wing lock */
-    ftval = 0;
-    ftval += (((wm & S25) | (bm & S20)) == (S20 | S25) &&
-              (wm & (S30 | S35)) != 0);
-    ftval -= (((bm & R25) | (wm & R20)) == (R20 | R25) &&
-              (bm & (R30 | R35)) != 0);
-    score += ftval << feat[LLOCK].weight[phase];
-    debugf("LLOCK %d\n", ftval);
-
-    /* "korte vleugel opsluiting", right-wing lock */
-    ftval = 0;
-    ftval +=
-        (((wm & (S06 | S22 | S26 | S28)) | (bm & (S06 | S11 | S17 | S22)))
-         == (S11 | S17 | S26 | S28));
-    ftval -=
-        (((bm & (R06 | R22 | R26 | R28)) | (wm & (R06 | R11 | R17 | R22)))
-         == (R11 | R17 | R26 | R28));
-    ftval +=
-        (((wm & S26) | (bm & (S16 | S21))) == (S16 | S21 | S26) &&
-         (wm & (S27 | S32)) != 0);
-    ftval -=
-        (((bm & R26) | (wm & (R16 | R21))) == (R16 | R21 | R26) &&
-         (bm & (R27 | R32)) != 0);
-    score += ftval << feat[RLOCK].weight[phase];
-    debugf("RLOCK %d\n", ftval);
-
-    /* distribution of pieces over the wings */
-    ftval = 0;
-    ftval -= abs(popcount(wm & (COL1 | COL2 | COL3)) -
+#ifdef DISTR
+    int distr = 0; /* distribution (balance) over wings */
+    distr -= abs(popcount(wm & (COL1 | COL2 | COL3)) -
                  popcount(wm & (COL8 | COL9 | COL10)));
-    ftval += abs(popcount(bm & (COL1 | COL2 | COL3)) -
+    distr += abs(popcount(bm & (COL1 | COL2 | COL3)) -
                  popcount(bm & (COL8 | COL9 | COL10)));
-    score += ftval << feat[DISTR].weight[phase];
-    debugf("DISTR %d\n", ftval);
+    ftval = distr*tbl_feat[phase][DISTR];
+    debugf("DISTR %d %d\n", distr, ftval);
+    score += ftval;
+#endif
+#ifdef TEMPO
+    int tempo = 0; /* tempo: degree of advancement */
+    tempo += 1*popcount(wm & (ROW9 | ROW7 | ROW5 | ROW3)) +
+             2*popcount(wm & (ROW8 | ROW7 | ROW4 | ROW3)) +
+             4*popcount(wm & (ROW6 | ROW5 | ROW4 | ROW3)) +
+             8*popcount(wm & (ROW2));
+    tempo -= 1*popcount(bm & (ROB9 | ROB7 | ROB5 | ROB3)) +
+             2*popcount(bm & (ROB8 | ROB7 | ROB4 | ROB3)) +
+             4*popcount(bm & (ROB6 | ROB5 | ROB4 | ROB3)) +
+             8*popcount(bm & (ROB2));
+    ftval = tempo*tbl_feat[phase][TEMPO];
+    debugf("TEMPO %d %d\n", tempo, ftval);
+    score += ftval;
+#endif
 
-    /* poorly defended outpost 22, "kerkhof" */
-    ftval = 0;
-    ftval -= (wm & (S22 | S17)) != 0 &&
-        ((wm & (S27 | S32)) != (S27 | S32)) &&
-        ((wm & (S28 | S36)) != (S28 | S36) ||
-         popcount(bm & (S01 | S02 | S03 | S07 | S08 | S12 | S13 | S18 | S26)) >
-         popcount(wm & (S31 | S37 | S41 | S42 | S46 | S47 | S48)));
-    ftval += (bm & (R22 | R17)) != 0 &&
-        ((bm & (R27 | R32)) != (R27 | R32)) &&
-        ((bm & (R28 | R36)) != (R28 | R36) ||
-         popcount(wm & (R01 | R02 | R03 | R07 | R08 | R12 | R13 | R18 | R26)) >
-         popcount(bm & (R31 | R37 | R41 | R42 | R46 | R47 | R48)));
-    score += ftval << feat[OUT22].weight[phase];
-    debugf("OUT22 %d\n", ftval);
+    /* patterns */
 
-    /* poorly defended outpost 24, right wing attack */
-    ftval = 0;
-    ftval -= (wm & S24) &&
-        (popcount(wm & (S29 | S33 | S34)) <= 1 ||
-         popcount(bm & (S03 | S04 | S05 | S09 | S10 | S13 | S14)) >
-         popcount(wm & (S23 | S35 | S40 | S44 | S45 | S49 | S50)));
-    ftval += (bm & R24) &&
-        (popcount(bm & (R29 | R33 | R34)) <= 1 ||
-         popcount(wm & (R03 | R04 | R05 | R09 | R10 | R13 | R14)) >
-         popcount(bm & (R23 | R35 | R40 | R44 | R45 | R49 | R50)));
-    score += ftval << feat[OUT24].weight[phase];
-    debugf("OUT24 %d\n", ftval);
+    /* The board is divided into 9 slightly overlapping */
+    /* 4x4 patterns/regions, of 8 squares each. */
+    /* Pattern weights have been obtained from analysis of */
+    /* many game positions using logistic regression by */
+    /* gradient descent algorithm. */
+    /*
+       -------------
+       | 0 | 1 | 2 |
+       -------------
+       | 3 | 4 | 5 |
+       -------------
+       | 6 | 7 | 8 |
+       -------------
+    */
+    u64 wx, bx;
+    s32 v = 0;
+    s16 *tblp = &tbl_pat[phase][0];
+
+    wx  = (wm & (S01|S02|S11|S12 | S18|S19|S28|S29 | S34|S35|S44|S45)) >> 0;
+    bx  = (bm & (S01|S02|S11|S12 | S18|S19|S28|S29 | S34|S35|S44|S45)) >> 0;
+    wx |= (wm & (S06|S07|S16|S17 | S22|S23|S32|S33 | S39|S40|S49|S50)) >> 3;
+    bx |= (bm & (S06|S07|S16|S17 | S22|S23|S32|S33 | S39|S40|S49|S50)) >> 3;
+    wx |= (wx >> 7);
+    bx |= (bx >> 7);
+    v += tblp[0*PATSZ + 2*idx_p[(u8) wx] + idx_p[(u8) bx]];
+    v += tblp[4*PATSZ + 2*idx_p[(u8) (wx >> 18)] + idx_p[(u8) (bx >> 18)]];
+    v += tblp[8*PATSZ + 2*idx_p[(u8) (wx >> 36)] + idx_p[(u8) (bx >> 36)]];
+
+    wx  = (wm & (S02|S03|S12|S13 | S19|S20|S29|S30)) >> 1;
+    bx  = (bm & (S02|S03|S12|S13 | S19|S20|S29|S30)) >> 1;
+    wx |= (wm & (S08|S09|S18|S19 | S24|S25|S34|S35)) >> 5;
+    bx |= (bm & (S08|S09|S18|S19 | S24|S25|S34|S35)) >> 5;
+    wx |= (wx >> 7);
+    bx |= (bx >> 7);
+    v += tblp[1*PATSZ + 2*idx_p[(u8) wx] + idx_p[(u8) bx]];
+    v += tblp[5*PATSZ + 2*idx_p[(u8) (wx >> 18)] + idx_p[(u8) (bx >> 18)]];
+
+    wx  = (wm & (S04|S05|S14|S15 | S31|S32|S41|S42)) >> 3;
+    bx  = (bm & (S04|S05|S14|S15 | S31|S32|S41|S42)) >> 3;
+    wx |= (wm & (S09|S10|S19|S20 | S36|S37|S46|S47)) >> 6;
+    bx |= (bm & (S09|S10|S19|S20 | S36|S37|S46|S47)) >> 6;
+    wx |= (wx >> 7);
+    bx |= (bx >> 7);
+    v += tblp[2*PATSZ + 2*idx_p[(u8) wx] + idx_p[(u8) bx]];
+    v += tblp[6*PATSZ + 2*idx_p[(u8) (wx >> 30)] + idx_p[(u8) (bx >> 30)]];
+
+    wx  = (wm & (S16|S17|S26|S27 | S32|S33|S42|S43)) >> 16;
+    bx  = (bm & (S16|S17|S26|S27 | S32|S33|S42|S43)) >> 16;
+    wx |= (wm & (S21|S22|S31|S32 | S38|S39|S48|S49)) >> 20;
+    bx |= (bm & (S21|S22|S31|S32 | S38|S39|S48|S49)) >> 20;
+    wx |= (wx >> 7);
+    bx |= (bx >> 7);
+    v += tblp[3*PATSZ + 2*idx_p[(u8) wx] + idx_p[(u8) bx]];
+    v += tblp[7*PATSZ + 2*idx_p[(u8) (wx >> 18)] + idx_p[(u8) (bx >> 18)]];
+
+#ifdef _DEBUG
+    /* Using BMI2 PEXT instruction for debugging only, */
+    /* as an additional implementation to check results against; */
+    /* the release version uses only the non-PEXT code above, */
+    /* which is slightly slower than using PEXT, but makes */
+    /* it run well on Pentiums, Celerons and pre-Zen3 AMD. */
+
+    int i, x;
+    s32 w, v2 = 0;
+
+    static u64 patlist[] = {
+        (S01 | S02 | S06 | S07 | S11 | S12 | S16 | S17),
+        (S02 | S03 | S08 | S09 | S12 | S13 | S18 | S19),
+        (S04 | S05 | S09 | S10 | S14 | S15 | S19 | S20),
+
+        (S16 | S17 | S21 | S22 | S26 | S27 | S31 | S32),
+        (S18 | S19 | S22 | S23 | S28 | S29 | S32 | S33),
+        (S19 | S20 | S24 | S25 | S29 | S30 | S34 | S35),
+
+        (S31 | S32 | S36 | S37 | S41 | S42 | S46 | S47),
+        (S32 | S33 | S38 | S39 | S42 | S43 | S48 | S49),
+        (S34 | S35 | S39 | S40 | S44 | S45 | S49 | S50),
+    };
+
+    for (i = 0; i < elements(patlist); i++)
+    {
+        x = 2*idx_p[_pext_u64(wm, patlist[i])] +
+            idx_p[_pext_u64(bm, patlist[i])];
+        w = tblp[i*PATSZ + x];
+        debugf("PAT%d %d\n", i, w); 
+        v2 += w;
+    }
+
+    if (v != v2)
+    {
+        fprintf(stderr, "eval.c: error v=%d v2=%d\n", v, v2);
+    }
+#endif
+
+    debugf("PATval %d\n", v);
+    score += v;
 
     if (bb->side != W)
     {
         score = -score;
     }
     return score;
+}
+
+/* load a weights table */
+/* phase = game phase */
+/* file = weights file path/name */
+/* file contains one floating point weight value per line */
+/* returns: TRUE if successful */
+static bool load_table(int phase, char *file)
+{
+    FILE *fp;
+    char line[80];
+    char *str;
+    int i, n;
+    double w;
+    double factor = 10000.0; /* scaling factor */
+    s32 sw;                  /* scaled weight */
+
+    if (file == NULL)
+    {
+        fprintf(stderr, "error locating phase %d evaluation table\n", phase);
+        return FALSE;
+    }
+    fp = fopen(file, "r");
+    if (fp == NULL)
+    {
+        fprintf(stderr, "error opening %s\n", file);
+        return FALSE;
+    }
+    for (i = 0; i < elements(tbl_pat[0]) + FEATSZ; i++)
+    {
+        str = fgets(line, sizeof line, fp);
+        if (str == NULL)
+        {
+            if (i >= elements(tbl_pat[0]))
+            {
+                break;               /* leave remaining feature weights at 0 */
+            }
+            fprintf(stderr, "eof error reading %s at %d\n", file, i);
+            fclose(fp);
+            return FALSE;
+        }
+        while (*str != '\0')         /* get rid of any brackets present */
+        {
+            if (*str == '[' || *str == ']')
+            {
+                *str = ' ';
+            }
+            str++;
+        }
+        n = sscanf(line, "%lf", &w);
+        if (n != 1)
+        {
+            fprintf(stderr, "scanf error reading %s at %d\n", file, i);
+            fclose(fp);
+            return FALSE;
+        }
+        sw = (s32) round(w*factor);
+        sw = max(sw, -32767);        /* clamp to s16 range */
+        sw = min(sw, 32767);
+        if (i < elements(tbl_pat[0]))
+        {
+            tbl_pat[phase][i] = (s16) sw;
+        }
+        else
+        {
+            tbl_feat[phase][i - elements(tbl_pat[0])] = (s16) sw;
+        }
+    }
+    fclose(fp);
+    printf("success loading %s\n", file);
+    return TRUE;
+}
+
+/* initialize evaluation structures */
+/* dirs = directory/ies of evaluation table files */
+/* returns: TRUE if successful */
+bool init_eval(char *dirs)
+{
+    char *dbpath;
+    char weightfile[20];
+    int phase;
+    u64 men, pcbit, mask;
+    u16 x;
+    bool result = TRUE;
+
+    /* set up indexing table for 8-bit to pattern */
+    for (men = 0; men < IDXSZ; men++)
+    {
+        x = 0;
+        mask = IDXSZ - 1;
+        while (mask != 0)
+        {
+            pcbit = mask & -mask;
+            mask -= pcbit;
+            x = 3*x + ((men & pcbit) != 0);
+        }
+        idx_p[men] = x;
+    }
+
+    /* read in the weights */
+    for (phase = 0; phase < PHASES; phase++)
+    {
+        sprintf(weightfile, "eval-ph%d", phase);
+        dbpath = locate_dbfile(dirs, weightfile);
+        if (!load_table(phase, dbpath))
+        {
+            printf("init_eval: error loading table %s\n", weightfile);
+            result = FALSE;
+        }
+    }
+    return result;
 }

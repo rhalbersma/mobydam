@@ -21,28 +21,6 @@
 
 #include "core.h"
 
-/* masks to find nearest piece in 'north' diagonals for possible king capture */
-/* (relative to bitpos 63) */
-
-#define RAYMASK_NW ((1ULL << 57) | (1ULL << 51) | (1ULL << 45) | (1ULL << 39) \
-                  | (1ULL << 33) | (1ULL << 27) | (1ULL << 21))
-
-#define RAYMASK_NE ((1ULL << 58) | (1ULL << 53) | (1ULL << 48) | (1ULL << 43) \
-                  | (1ULL << 38) | (1ULL << 33) | (1ULL << 28) | (1ULL << 23))
-
-/* masks to find nearest piece in 'south' diagonals for possible king capture */
-/* (relative to bitpos 0) */
-
-#define RAYMASK_SW ((1ULL <<  5) | (1ULL << 10) | (1ULL << 15) | (1ULL << 20) \
-                  | (1ULL << 25) | (1ULL << 30) | (1ULL << 35) | (1ULL << 40))
-
-#define RAYMASK_SE ((1ULL <<  6) | (1ULL << 12) | (1ULL << 18) | (1ULL << 24) \
-                  | (1ULL << 30) | (1ULL << 36) | (1ULL << 42))
-
-/* statistics */
-u64 moves_gencalls;     /* nr. of move generator calls made */
-u64 moves_generated;    /* nr. of moves generated */
-
 /* add the capture move to the movelist */
 /* listptr -> move list structure being constructed */
 /* pcbit = final bit position of capturing piece */
@@ -811,7 +789,7 @@ void gen_moves(bitboard *bb, movelist *listptr, lnlist *lnptr, bool genall)
 {
     listptr->count = 0;
     listptr->npcapt = 0;
-    listptr->lnptr = (lnentry *) lnptr;
+    listptr->lnptr = lnptr->move;
     listptr->bb = bb;
     genmoves_capt(bb, listptr);
 
@@ -819,7 +797,4 @@ void gen_moves(bitboard *bb, movelist *listptr, lnlist *lnptr, bool genall)
     {
         genmoves_noncapt(bb, listptr);
     }
-
-    moves_gencalls++;
-    moves_generated += listptr->count;
 }

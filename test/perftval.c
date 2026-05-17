@@ -23,10 +23,11 @@
 
 /* checking symmetry of evaluation function */
 /* by expanding an initial board position and */
-/* evaluating each node and its inverse */
+/* evaluating each non-capture leaf node and its inverse */
 
-bool debug_info;               /* print extra debug info */
-char db_dirs[PATH_MAX] = ".";  /* directory/ies of database files */
+bool debug_info;                 /* print extra debug info */
+char db_dirs[PATH_MAX] = ".";    /* directory/ies of endgame database files */
+char eval_dirs[PATH_MAX] = ".";  /* directory/ies of evaluation table files */
 u64 eval_count;
 
 /* build a tree in the perft-manner and evaluate the nodes */
@@ -87,7 +88,7 @@ int main(int argc, char *argv[])
 
     while (TRUE)
     {
-        opt = getopt(argc, argv, "c:de:");
+        opt = getopt(argc, argv, "c:de:v:");
         if (opt == -1) 
         {
             break;
@@ -103,18 +104,27 @@ int main(int argc, char *argv[])
         case 'e':
             strncpy(db_dirs, optarg, sizeof db_dirs - 1);
             break;
+        case 'v':
+            strncpy(eval_dirs, optarg, sizeof eval_dirs - 1);
+            break;
         default:
-            printf("Usage: %s [-c n] [-d] [-e dbdir] FEN\n", argv[0]);
+            printf("Usage: %s [-c n] [-d] [-e dbdir] [-v evaldir] FEN\n", argv[0]);
             printf("  -c n = depth count (default is 1)\n"
                    "  -d = print lots of extra debug info\n"
-                   "  -e dbdir = directory holding database files\n"
+                   "  -e dbdir = directory holding endgame database files\n"
                    "       (or multiple colon-separated directories)\n"
+                   "       (default: current directory)\n"
+                   "  -v evaldir = directory holding evaluation table files\n"
                    "       (default: current directory)\n"
                    "  FEN = initial board position to evaluate\n");
             exit(EXIT_FAILURE);
         }
     }
 
+    if (!init_eval(eval_dirs))
+    {
+        exit(EXIT_FAILURE);
+    }
     init_board(&brd);
     if (optind < argc)
     {
@@ -124,12 +134,11 @@ int main(int argc, char *argv[])
         }
     }
     print_board(&brd);
-    init_break(db_dirs);
-    eval_count = 0;
 
     for (d = 1; d <= dmax; d++)
     {
         gettimeofday(&tv1, NULL);
+        eval_count = 0;
         nodes = perftval(&brd, d);
         gettimeofday(&tv2, NULL);
         interval = tv2.tv_sec - tv1.tv_sec +

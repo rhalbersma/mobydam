@@ -31,26 +31,15 @@ char book_file[PATH_MAX] = "book.opn"; /* opening book filename */
 size_t book_newsize;
 int book_depth = 20;            /* max. depth of game moves to add to book */
 
-char pdn_event[PDNLEN];         /* pdn seven-tag roster */
-char pdn_site[PDNLEN];
-char pdn_date[PDNLEN];
-char pdn_round[PDNLEN];
-char pdn_white[PDNLEN];
-char pdn_black[PDNLEN];
-char pdn_result[PDNLEN];
-int pdn_numresult;
-char pdn_setup[PDNLEN];         /* setup tag */
 char pdn_fen[PDNLEN];           /* fen tag */
-char *pdn_val[] = { pdn_event, pdn_site, pdn_date, pdn_round, pdn_white,
-                    pdn_black, pdn_result, pdn_setup, pdn_fen };
-char *pdn_tag[] = { "Event", "Site", "Date", "Round", "White",
-                    "Black", "Result", "SetUp", "FEN" };
-char *str_result[] =
-{ "1-0", "0-1", "1/2-1/2", "*", "2-0", "0-2", "1-1", "0-0", "" };
+char *pdn_val[] = { pdn_fen };
+char *pdn_tag[] = { "FEN" };
+char *str_result[] = { "*", "1-0", "0-1", "1/2-1/2",
+                       "2-0", "0-2", "1-1", "0-0" };
 char pdn_token[PDNLEN];         /* current pdn token */
-char *pdn_text = NULL;          /* the pdn text */
+char *pdn_text;                 /* the pdn text */
 u64 pdn_size;                   /* the pdn text length */
-char *pdn_ptr = NULL;           /* current position in pdn text */
+char *pdn_ptr;                  /* current position in pdn text */
 int pdn_pos;                    /* character position within current pdn line */
 
 /* add a move to the book */
@@ -62,7 +51,6 @@ static bool add_bookmove(bitboard *mvptr, int nagcode)
     char mvstr[7];
     bitboard *bptr;
     movelist list;
-    size_t b;
     int m;
 
     /* occasionally update sorted book position array for search efficiency */
@@ -75,29 +63,30 @@ static bool add_bookmove(bitboard *mvptr, int nagcode)
     }
 
     /* find the move's board position in the book */
-    bptr = (bitboard *) bsearch(mvptr, book_positions, book_size,
-                                sizeof(bitboard), (__compar_fn_t) bb_compare);
+    bptr = bsearch(mvptr, book_positions, book_size,
+                   sizeof(bitboard), (__compar_fn_t) bb_compare);
     if (bptr == NULL)
     {
         /* do linear search among recently added moves */
-        for (b = book_size; b < book_newsize; b++)
+        for (bptr = &book_positions[book_size];
+             bptr < &book_positions[book_newsize];
+             bptr++)
         {
-            if (bb_compare(mvptr, &book_positions[b]) == EQUAL)
+            if (bb_compare(mvptr, bptr) == EQUAL)
             {
-                bptr = &book_positions[b];
                 break;
             }
         }
     }
 
-    if (bptr == NULL) /* move does not yet exist in book, create it */
+    /* if move does not yet exist in book, create it */
+    if (bptr == &book_positions[book_newsize])
     {
         if (book_newsize >= BOOKSIZE)
         {
             printf("add_bookmove: book is full\n");
             return FALSE;
         }
-        bptr = &book_positions[book_newsize];
         *bptr = *mvptr;
         bptr->moveinfo = 0;
         bptr->parent = NULL;
@@ -124,22 +113,23 @@ static bool add_bookmove(bitboard *mvptr, int nagcode)
         for (m = 0; m < list.count; m++)
         {
             /* find alternative move's board position in the book */
-            mvptr = (bitboard *) bsearch(&list.move[m], book_positions,
-                                         book_size, sizeof(bitboard),
-                                         (__compar_fn_t) bb_compare);
+            mvptr = bsearch(&list.move[m], book_positions, book_size,
+                            sizeof(bitboard), (__compar_fn_t) bb_compare);
             if (mvptr == NULL)
             {
                 /* do linear search among recently added moves */
-                for (b = book_size; b < book_newsize; b++)
+                for (mvptr = &book_positions[book_size];
+                     mvptr < &book_positions[book_newsize];
+                     mvptr++)
                 {
-                    if (bb_compare(&list.move[m], &book_positions[b]) == EQUAL)
+                    if (bb_compare(&list.move[m], mvptr) == EQUAL)
                     {
-                        mvptr = &book_positions[b];
                         break;
                     }
                 }
             }
-            if (mvptr != NULL && bb_compare(mvptr, bptr) != EQUAL &&
+            if (mvptr < &book_positions[book_newsize] &&
+                bb_compare(mvptr, bptr) != EQUAL &&
                 mvptr->moveinfo == 3)
             {
                 if (annot_overwrite)
@@ -162,14 +152,14 @@ static bool add_bookmove(bitboard *mvptr, int nagcode)
     return TRUE;
 }
 
-/* read character from pdn input buffer */
+/* read character from pdn input buffer  */
 /* returns: != 0 = character             */
 /*          == 0 = end of buffer reached */
 static char read_char(void)
 {
     char ch;
 
-    if (pdn_ptr >= pdn_text + pdn_size)
+    if (pdn_ptr > pdn_text + pdn_size) /* is padded at end */
     {
         return '\0';
     }
@@ -421,7 +411,7 @@ static bool read_pdnhdr(void)
     }                                   /* clear all tag values */
     for (i = 0; i < elements(pdn_val); i++)
     {
-        memset(pdn_val[i], 0, PDNLEN*sizeof(char));
+        memset(pdn_val[i], 0, PDNLEN);
     }
     do {
         if (!read_tok())                /* read tag */
@@ -436,7 +426,7 @@ static bool read_pdnhdr(void)
                 {
                     return FALSE;
                 }
-                strncpy(pdn_val[i], pdn_token, PDNLEN - 1);
+                strcpy(pdn_val[i], pdn_token);
                 break;
             }
         }
@@ -455,8 +445,9 @@ static bool read_pdnhdr(void)
 }
 
 /* process the pdn movetext section */
+/* bb -> starting board position */
 /* returns: TRUE if successful */
-static bool load_moves(void)
+static bool load_moves(bitboard *bb)
 {
     char *ptr;
     int pos, m, fromto, nagcode, depth;
@@ -465,12 +456,12 @@ static bool load_moves(void)
     movelist list;
 
     depth = 0;
-    init_board(&brd);
+    brd = *bb;
     while (depth < book_depth &&
            pdn_token[0] != '\0'&&
            strcmp(pdn_token, "[") != EQUAL)
     {   /* stop at any of the standard or not-so-standard result codes */
-        for (m = 0; m < elements(str_result) - 1; m++)
+        for (m = 0; m < elements(str_result); m++)
         {
             if (strcmp(pdn_token, str_result[m]) == EQUAL)
             {
@@ -479,7 +470,8 @@ static bool load_moves(void)
         }
 
         /* extract first and last square number from token */
-        /* ignoring any disambiguation squares */
+        /* ignoring any disambiguation squares which are */
+        /* unlikely to appear in an opening anyway */
         ptr = pdn_token;
         move[FROM] = move[TO] = 0;
         fromto = FROM;
@@ -505,11 +497,13 @@ static bool load_moves(void)
             if (move[TO] == 0 &&                 /* single number followed by */
                 strcmp(pdn_token, ".") == EQUAL) /* a period is a move number */
             {
-                if (!read_tok())
-                {
-                    break;
-                }
-                continue;           /* go on with token following period */
+                do {
+                    if (!read_tok())
+                    {
+                        break;
+                    }
+                } while (strcmp(pdn_token, ".") == EQUAL); /* eat period(s) */
+                continue; /* with token following period */
             }
             if (pdn_token[0] == '$')             /* extract nag code */
             {
@@ -523,27 +517,33 @@ static bool load_moves(void)
 
         /* find pdn move among the valid moves */
         gen_moves(&brd, &list, NULL, TRUE); /* generate all moves */
+        pos = list.count;
         for (m = 0; m < list.count; m++)
         {
             if (move_square(&list.move[m], FROM) == move[FROM] &&
                 move_square(&list.move[m], TO) == move[TO])
             {
-                break;
+                if (pos < list.count)
+                {
+                    printf("load_moves: ambiguous pdn move\n");
+                    return FALSE;
+                }
+                pos = m;
             }
         }
-        if (m >= list.count)
+        if (pos == list.count)
         {
             printf("load_moves: invalid pdn move\n");
             return FALSE;
         }
 
         /* add this move to the book */
-        if (!add_bookmove(&list.move[m], nagcode))
+        if (!add_bookmove(&list.move[pos], nagcode))
         {
             return FALSE;
         }
 
-        brd = list.move[m];
+        brd = list.move[pos];
         depth++;
     }
     return TRUE;
@@ -571,24 +571,25 @@ static bool load_pdn(char *pdnfile)
         return FALSE;
     }
     free(pdn_text);
-    pdn_text = malloc(statbuf.st_size*sizeof(char));
+    pdn_text = malloc(statbuf.st_size + 2);
     if (pdn_text == NULL)
     {
         printf("load_pdn: can't allocate %" PRIu64
-               " bytes of memory for pdn file %s\n",
+               " + 2 bytes of memory for pdn file %s\n",
                (u64)statbuf.st_size, pdnfile);
         fclose(fp);
         return FALSE;
     }
-    pdn_size = fread(pdn_text, sizeof(char), statbuf.st_size, fp);
+    pdn_size = fread(pdn_text, 1, statbuf.st_size, fp);
     fclose(fp);
     if (pdn_size != statbuf.st_size)
     {
-        printf("load_pdn: read %" PRIu64 " instead of %" PRIu64
-               " chars in pdn file %s\n",
-               pdn_size, (u64)statbuf.st_size, pdnfile);
+        printf("load_pdn: can't read all %" PRIu64 " bytes of pdn file %s\n",
+               (u64)statbuf.st_size, pdnfile);
         return FALSE;
     }
+    pdn_text[pdn_size] = ' ';      /* padding */
+    pdn_text[pdn_size + 1] = '\0'; /* insurance */
     pdn_ptr = pdn_text;
     pdn_token[0] = '\0';
     pdn_pos = 0;
@@ -614,19 +615,21 @@ static void save_book(char *bookfile)
     fclose(fp);
     if (size != book_newsize)
     {
-        printf("save_book: can't write %u of %u entries to book file %s\n",
-               (u32)(book_newsize - size), (u32)book_newsize, bookfile);
+        printf("save_book: can't write %" PRIu64 " of %" PRIu64
+               " entries to book file %s\n",
+               book_newsize - size, book_newsize, bookfile);
         return;
     }
-    debugf("written %u entries to book file %s\n", (u32)book_newsize, book_file);
+    debugf("written %" PRIu64 " entries to book file %s\n",
+           book_newsize, book_file);
 }
 
 /* assemble pdn games into opening book */
 int main(int argc, char *argv[])
 {
-    int opt, i;
+    int opt, game;
     char *pdnfile;
-    bitboard brd, initbrd;
+    bitboard brd;
 
     while (TRUE)
     {
@@ -675,14 +678,14 @@ int main(int argc, char *argv[])
         exit(EXIT_FAILURE);
     }
 
-    init_board(&initbrd);
     init_book(book_file); /* if book file exists read it in */
     book_newsize = book_size;
     if (book_size == 0)
     {
         printf("creating new book file %s\n", book_file);
         /* the starting position is the root node of the book */
-        book_positions[0] = initbrd;
+        init_board(&brd);
+        book_positions[0] = brd;
         book_positions[0].moveinfo = 0; /* annot */
         book_positions[0].parent = NULL;
         book_newsize = 1;
@@ -696,33 +699,31 @@ int main(int argc, char *argv[])
             exit(EXIT_FAILURE);
         }
         printf("processing %s\n", pdnfile);
-        i = 0;
+        game = 0;
         while (read_pdnhdr())
         {
-            i++;
-            /* an opening needs no fen, but if a fen is present, */
-            /* we expect to see only the starting position */
+            game++;
+            init_board(&brd);
             if (pdn_fen[0] != '\0')
             {
-                if (!setup_fen(&brd, pdn_fen) ||
-                    bb_compare(&brd, &initbrd) != EQUAL)
+                if (!setup_fen(&brd, pdn_fen))
                 {
-                    printf("skipping %s game %d, not at starting position\n",
-                           pdnfile, i);
+                    printf("skipping %s game %d, invalid FEN\n",
+                           pdnfile, game);
                     continue;
                 }
             }
-            debugf("adding %s game %d\n", pdnfile, i);
-            if (!load_moves())
+            debugf("adding %s game %d\n", pdnfile, game);
+            if (!load_moves(&brd))
             {
-                printf("error while processing %s game %d\n", pdnfile, i);
+                printf("error while processing %s game %d\n", pdnfile, game);
                 /* stop processing remaining pdn games/files */
                 optind = argc;
                 break;
             }
         }
     }
-    debugf("newsize = %u\n", (u32)book_newsize);
+    debugf("newsize = %" PRIu64 "\n", book_newsize);
     save_book(book_file);
     return EXIT_SUCCESS;
 }

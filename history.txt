@@ -18,3 +18,9 @@ Increased strength of play by adding bad move pruning a la Scan.
 Made move generator faster when compiled with Visual Studio.
 Fixed killer moves by converting from position-based to from-to pair.
 Cleaned up function that writes PDN to file.
+
+2023-07-12 fourth release
+Implemented multi-threaded search as Lazy SMP.
+Implemented pattern/region based evaluation, similar to what
+Scan, Kingsrow and DragonDraughts are doing.
+

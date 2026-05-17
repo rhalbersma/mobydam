@@ -63,7 +63,8 @@ char *gameend_text[] =      /* for received gameend */
 u32 log_reqtick;            /* time of latest gamereq */
 FILE *fp_msg;               /* message log file ptr */
 char book_file[PATH_MAX] = "book.opn"; /* opening book filename */
-char db_dirs[PATH_MAX] = "."; /* directory/ies of database files */
+char db_dirs[PATH_MAX] = "."; /* directory/ies of endgame database files */
+char eval_dirs[PATH_MAX] = ".";  /* directory/ies of evaluation table files */
 char msg_file[PATH_MAX] = "dxp.log"; /* message log filename */
 char out_file[PATH_MAX] = "engine.log"; /* engine log filename */
 char pdn_format[PATH_MAX] = "result%d.pdn"; /* pdn log filename format */
@@ -76,6 +77,7 @@ bool debug_info;            /* print extra debug info */
 bool verbose_info;          /* print extra verbose info */
 bool do_pondering;          /* search while awaiting opponent move */
 bool ponder_state;          /* pondering state for current game */
+int num_threads = 1;        /* number of search threads to use */
 
 /* convert ascii number to integer */
 /* ptr -> number in input string */
@@ -148,6 +150,10 @@ static void log_msg(char *buf, char *dir)
         gameticks = nowtick - log_reqtick;
         fprintf(fp_msg, "%010u %05u.%03u %s %s\n",
                 nowtick, gameticks/1000, gameticks%1000, dir, buf);
+        if (buf[0] == 'A' && buf[33] == '0')
+        {
+            fprintf(fp_msg, "starting game number %d\n", game_number);
+        }
         fflush(fp_msg);
     }
 }
@@ -162,7 +168,7 @@ static void sockerror(char *str)
     FormatMessage(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS |
                   FORMAT_MESSAGE_MAX_WIDTH_MASK, NULL,
                   WSAGetLastError(), MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
-                  (LPSTR) msg, sizeof msg, NULL);
+                  msg, sizeof msg, NULL);
     fprintf(stderr, "%s: %s\n", str, msg);
 }
 #endif
@@ -194,7 +200,7 @@ static void send_gameacc(int accode)
 
     buf[0] = 'A';
     memset(&buf[1], ' ', 32);
-    strncpy(&buf[1], engine_name, strlen(engine_name)); /* without the nul */
+    memcpy(&buf[1], engine_name, strlen(engine_name)); /* without the nul */
     buf[33] = accode + '0';
     buf[34] = '\0';
     tcp_send(buf, 35);
@@ -332,7 +338,6 @@ static void rcv_console(char *buf, int len)
     }
     if (strcasecmp(buf, "checkend") == EQUAL) /* check endgame files */
     {
-        fprintf(stderr, "checking...\n");
         check_enddb();
     }
 #ifdef _DEBUG
@@ -459,7 +464,7 @@ static void rcv_stream(char *buf, int len)
 /* effect: may set main_event to abort search */
 void poll_event(int wait)
 {
-    fd_set rfds;
+    static fd_set rfds = {0};
     struct timeval tv;
     char buf[COMBUFLEN];
     int ret, len;
@@ -518,7 +523,7 @@ void poll_event(int wait)
     HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
     while (WaitForSingleObject(h, 0) == WAIT_OBJECT_0)
     {
-        static char inbuf[COMBUFLEN];
+        static char inbuf[COMBUFLEN] = "";
         size_t inlen;
         char c;
         INPUT_RECORD irec[1];
@@ -593,6 +598,7 @@ void poll_event(int wait)
             printf("other end closed connection\n");
             closesocket(conn_sock);
             conn_sock = INVALID_SOCKET;
+            main_event.disconn = TRUE;
         }
         else
         {
@@ -716,7 +722,7 @@ static bool rcv_gamereq(bitboard *bb)
 {
     char *msg;
     int version, x;
-    double d = 0.0;
+    double d;
 
     version = cnv_num(&gr_buf[1], 2);
     if (version != 1)
@@ -782,16 +788,29 @@ static bool rcv_gamereq(bitboard *bb)
             }
         }
     }
-    strncpy(opponent_name, &gr_buf[3], 32);
+    memcpy(opponent_name, &gr_buf[3], 32);
     our_side = (gr_buf[35] == 'W') ? W : B;
+    playtime_moves = cnv_num(&gr_buf[39], 3);
     /* read thinking time in minutes (accepting fractions) */
-    sscanf(&gr_buf[36], "%3lf", &d);
+    gr_buf[39] = '\0';
+    x = sscanf(&gr_buf[36], "%lf", &d);
+    if (x < 1 || d > 999.0)
+    {
+        msg = "gamereq thinking time invalid";
+        puts(msg);
+        send_chat(msg);
+        send_gameacc(2);
+        return FALSE;
+    }
     playtime_period = (int)(60000.0*d); /* convert to ms */
     if (playtime_period < 1)
     {
+        msg = "gamereq thinking time invalid";
+        puts(msg);
+        send_chat(msg);
+        send_gameacc(2);
         return FALSE;
     }
-    playtime_moves = cnv_num(&gr_buf[39], 3);
     return TRUE;
 }
 
@@ -970,7 +989,8 @@ static void main_loop(void)
     srand(get_tick());
     init_book(book_file);
     init_enddb(db_dirs);
-    init_break(db_dirs);
+    check_enddb();
+    fprintf(stderr, "ready (type h for help)\n");
 
     empty_board(&brd);
     bb = alloc_bb(brd); /* the initial board */
@@ -986,6 +1006,7 @@ static void main_loop(void)
         game_number = move_number = 1;
         side_moving = our_side = bb->side;
         game_inprog = TRUE;
+        verbose_info = TRUE; /* to log search statistics */
     }
 
     while (TRUE)
@@ -1081,9 +1102,10 @@ static void main_loop(void)
                 }
                 if (result != 0 && reason != 0 && reason != result)
                 {
-                    printf("gameend reason=%d does not match "
-                           "own assessment=%d for side to move\n",
-                           reason, result);
+                    printf("gameend reason=%d %s does not match "
+                           "own assessment=%d %s for side to move\n",
+                           reason, gameend_text[reason],
+                           result, gameend_text[result]);
                     /* log disputed result as "unknown" */
                     result = 0;
                 }
@@ -1142,6 +1164,7 @@ static void main_loop(void)
                 }
                 clear_hist();
 
+                game_number++;
                 send_gameacc(0);
 
                 timeleft_moves = playtime_moves;
@@ -1149,7 +1172,6 @@ static void main_loop(void)
                 timeleft_opponent = playtime_period;
                 move_number = 1;
                 move_tick = get_tick();
-                game_number++;
                 game_result = 0;
                 printf("starting game number %d\n", game_number);
                 game_inprog = TRUE;
@@ -1186,11 +1208,8 @@ static void main_loop(void)
         }
         if (main_event.cmdexit)
         {
-            if (game_inprog)
-            {
-                game_inprog = FALSE;
-                log_pdnstartstop(bb);        /* log the current game */
-            }
+            game_inprog = FALSE;
+            log_pdnstartstop(bb);        /* log the current game */
             printf("exiting program\n");
             fprintf(stderr, "exiting program\n");
             free_bbchain(bb);   /* release current board chain */
@@ -1200,15 +1219,21 @@ static void main_loop(void)
         {
             /* to help when dxp protocol is out of sync */
             send_gameend(0, 0);
-            game_inprog = FALSE;
             printf("forced gameend sent\n");
             fprintf(stderr, "forced gameend sent\n");
+            game_inprog = FALSE;
             main_event.cmdend = FALSE;
+            continue;
+        }
+        if (main_event.disconn)
+        {
+            /* other end disconnected */
+            game_inprog = FALSE;
+            main_event.disconn = FALSE;
             continue;
         }
 
         fflush(stdout);
-        fflush(stderr);
 
         /* pending events have been handled, */
         /* let's see if something new pops up */
@@ -1264,8 +1289,9 @@ static void main_loop(void)
             {
                 if (lastresult != 0 && lastresult != 2)
                 {
-                    printf("assessment of game outcome changed from %d to "
-                           "regulation draw\n", lastresult);
+                    printf("assessment of game outcome changed "
+                           "from %d %s to regulation draw\n",
+                           lastresult, gameend_text[lastresult]);
                     result = 2;
                     lastresult = 2;
                 }
@@ -1311,8 +1337,10 @@ static void main_loop(void)
             }
             if (lastresult != 0 && lastresult != result)
             {
-                printf("assessment of game outcome changed from %d to %d\n",
-                       lastresult, result);
+                printf("assessment of game outcome changed "
+                       "from %d %s to %d %s\n",
+                       lastresult, gameend_text[lastresult],
+                       result, gameend_text[result]);
             }
             lastresult = result;
 
@@ -1384,8 +1412,9 @@ static void main_loop(void)
             {
                 if (lastresult != 0 && lastresult != 2)
                 {
-                    printf("assessment of game outcome changed from %d to "
-                           "regulation draw\n", lastresult);
+                    printf("assessment of game outcome changed "
+                           "from %d %s to regulation draw\n",
+                           lastresult, gameend_text[lastresult]);
                     lastresult = 2;
                 }
                 printf("regulation draw = %s\n", msg);
@@ -1424,7 +1453,7 @@ int main(int argc, char *argv[])
 
     while (TRUE)
     {
-        opt = getopt(argc, argv, "b:e:t:zc:p:f:m:l:o:");
+        opt = getopt(argc, argv, "b:e:v:t:x:zc:p:f:m:l:o:");
         if (opt == -1)
         {
             break; /* done */
@@ -1437,12 +1466,23 @@ int main(int argc, char *argv[])
         case 'e':
             strncpy(db_dirs, optarg, sizeof db_dirs - 1);
             break;
+        case 'v':
+            strncpy(eval_dirs, optarg, sizeof eval_dirs - 1);
+            break;
         case 't':
             exp = atoi(optarg);
             if (exp < 20 || exp > 30)
             {
                 printf("exp out of range, using default (25)\n");
                 exp = 25;
+            }
+            break;
+        case 'x':
+            num_threads = atoi(optarg);
+            if (num_threads < 1 || num_threads > MAXTHR)
+            {
+                printf("threads out of range, using default (1)\n");
+                num_threads = 1;
             }
             break;
         case 'z':
@@ -1467,23 +1507,28 @@ int main(int argc, char *argv[])
             strncpy(opt_fen, optarg, sizeof opt_fen - 1);
             break;
         default:
-            printf("Usage: %s [-b bookfile] [-e dbdir] [-t exp] [-z] "
+            printf("Usage: %s [-b bookfile] [-e dbdir] [-v evaldir] [-t exp] [-x num] [-z] "
                    "[-c host ] [-p port] "
                    "[-f format] [-m msgfile] [-l logfile] "
                    "[-o FEN]\n", argv[0]);
             printf("Engine settings:\n"
                    "  -b bookfile = file name of opening book\n"
                    "       (default: book.opn)\n"
-                   "  -e dbdir = directory holding database files\n"
+                   "  -e dbdir = directory holding endgame database files\n"
                    "       (or multiple "
 #ifdef _WIN32
                                         "semi"
 #endif
                                              "colon-separated directories)\n"
                    "       (default: current directory)\n"
+                   "  -v evaldir = directory holding evaluation table files\n"
+                   "       (default: current directory)\n"
                    "  -t exp = exponent of transposition table size, 20..30\n"
                    "       (default: 25 = 2^25 entries = 512MiB)\n"
-                   "  -z = do pondering (search while awaiting opponent move)\n");
+                   "  -x num = number of parallel search threads, 1..%d\n"
+                   "       (default: 1)\n"
+                   "  -z = do pondering (search while awaiting opponent move)\n",
+                   MAXTHR);
             printf("DamExchange options:\n"
                    "  -c host = connect to host (dns name or ip address)\n"
                    "       (default: listen instead of connect)\n"
@@ -1542,9 +1587,21 @@ int main(int argc, char *argv[])
         printf("%s%s\n%s\n", ctime(&now), engine_name,
                "compiled with " TOSTRING(CFLAGS));
 
-        if (!init_tt(exp))
+        if (num_threads > 1)
+        {
+            printf("using %d search threads\n", num_threads);
+        }
+        if (do_pondering)
+        {
+            printf("using pondering\n");
+        }
+        if (!init_tt(1ULL << exp))
         {
             fprintf(stderr, "tt memory allocation failed\n");
+            exit(EXIT_FAILURE);
+        }
+        if (!init_eval(eval_dirs))
+        {
             exit(EXIT_FAILURE);
         }
 
@@ -1552,7 +1609,6 @@ int main(int argc, char *argv[])
         timeBeginPeriod(1); /* improve resolution of system timer to 1ms */
 #endif
 
-        fprintf(stderr, "ready (type h for help)\n");
         main_loop();
 
 #ifdef _WIN32

@@ -17,9 +17,18 @@
     along with Moby Dam.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-#define VAL_MAN 10000000
+/* table dimensions */
+#define PHASES  4
+#define FEATSZ  2
+#define PATSZ   6561 /* 3^8 */
+#define IDXSZ   256  /* 2^8 */
 
-extern u64 eval_count;      /* nr. of board evaluations */
+/* features */
+#define MEN     0    /* difference in count of white vs black men */
+#define DISTR   1    /* distribution (balance) over wings */
+//#define TEMPO   2    /* tempo: degree of advancement */
 
-extern int game_phase(int pcnt);
+#define VAL_MAN 10000      /* the value of a man */
+
 extern s32 eval_board(bitboard *bb);
+extern bool init_eval(char *dirs);

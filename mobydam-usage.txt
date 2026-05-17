@@ -1,12 +1,16 @@
-Usage: mobydam [-b bookfile] [-e dbdir] [-t exp] [-z] [-c host ] [-p port] [-f format] [-m msgfile] [-l logfile] [-o FEN]
+Usage: mobydam [-b bookfile] [-e dbdir] [-v evaldir] [-t exp] [-x num] [-z] [-c host ] [-p port] [-f format] [-m msgfile] [-l logfile] [-o FEN]
 Engine settings:
   -b bookfile = file name of opening book
        (default: book.opn)
-  -e dbdir = directory holding database files
+  -e dbdir = directory holding endgame database files
        (or multiple [semi]colon-separated directories)
+       (default: current directory)
+  -v evaldir = directory holding evaluation table files
        (default: current directory)
   -t exp = exponent of transposition table size, 20..30
        (default: 25 = 2^25 entries = 512MiB)
+  -x num = number of parallel search threads, 1..8
+       (default: 1)
   -z = do pondering (search while awaiting opponent move)
 DamExchange options:
   -c host = connect to host (dns name or ip address)

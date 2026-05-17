@@ -17,12 +17,30 @@
     along with Moby Dam.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+/* masks to find nearest piece in 'north' diagonals for possible king capture */
+/* (relative to bitpos 63) */
+
+#define RAYMASK_NW ((1ULL << 57) | (1ULL << 51) | (1ULL << 45) | (1ULL << 39) \
+                  | (1ULL << 33) | (1ULL << 27) | (1ULL << 21))
+
+#define RAYMASK_NE ((1ULL << 58) | (1ULL << 53) | (1ULL << 48) | (1ULL << 43) \
+                  | (1ULL << 38) | (1ULL << 33) | (1ULL << 28) | (1ULL << 23))
+
+/* masks to find nearest piece in 'south' diagonals for possible king capture */
+/* (relative to bitpos 0) */
+
+#define RAYMASK_SW ((1ULL <<  5) | (1ULL << 10) | (1ULL << 15) | (1ULL << 20) \
+                  | (1ULL << 25) | (1ULL << 30) | (1ULL << 35) | (1ULL << 40))
+
+#define RAYMASK_SE ((1ULL <<  6) | (1ULL << 12) | (1ULL << 18) | (1ULL << 24) \
+                  | (1ULL << 30) | (1ULL << 36) | (1ULL << 42))
+
 typedef struct bb {
     u64 white;          /* bit positions of white pieces */
     u64 black;          /* bit positions of black pieces */
     u64 kings;          /* bit positions of white and black kings */
-    u32 side;           /* side to move, W or B */
-    u32 moveinfo;       /* additional move info */
+    int side;           /* side to move, W or B */
+    int moveinfo;       /* additional move info */
     struct bb *parent;  /* ptr to previous board in the tree */
 } bitboard;
 
@@ -45,9 +63,5 @@ typedef struct {
     lnentry *lnptr;     /* ptr to long notation array */
     bitboard move[128]; /* the new boards resulting from the moves */
 } movelist;
-
-/* statistics */
-extern u64 moves_gencalls;     /* nr. of move generator calls made */
-extern u64 moves_generated;    /* nr. of moves generated */
 
 extern void gen_moves(bitboard *bb, movelist *listptr, lnlist *lnptr, bool genall);

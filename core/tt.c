@@ -22,7 +22,7 @@
 #include "core.h"
 
 ttentry *trans_tbl;   /* the transposition table */
-u32 tt_mask;          /* masking unused addressing bits and slot selection */
+u64 tt_mask;          /* masking unused addressing bits and slot selection */
 u64 hash_init;        /* initializer for hash function */
 
 /* flush transposition table */
@@ -38,41 +38,91 @@ void flush_tt(void)
 /* use instead of flush_tt for somewhat reproducible timing tests */
 void wipe_tt(void)
 {
-    u32 i;
+    u64 i;
 
     for (i = 0; i < tt_mask + 4; i++)
     {
         trans_tbl[i].ttsig = 0;
     }
-    printf("wiped tt with %u entries\n", i);
+    printf("wiped tt with %" PRIu64 " entries\n", i);
     hash_init = 0x0ecf2aaef2c937b6ULL;
 }
 
-/* initialize transposition table */
-/* exp = exponent of transposition table size */
-/*       (nr. of entries is 2^exp) */
+/* allocate & initialize transposition table */
+/* ttentries = nr. of entries for transposition table (must be power of 2) */
 /* returns: TRUE if successful */
-bool init_tt(u32 exp)
+bool init_tt(u64 ttentries)
 {
-    u32 ttentries;
+    u64 i;
 
-    ttentries = (1 << exp);
-    /* align on cache line boundary to improve performance */
-#ifdef _WIN32
-    trans_tbl = _aligned_malloc(ttentries*sizeof(ttentry), 64);
-    if (trans_tbl == NULL)
-#else
-    if (posix_memalign((void **)&trans_tbl, 64, ttentries*sizeof(ttentry)) != 0)
-#endif
+    if (ttentries < 4 || popcount(ttentries) > 1) /* insurance */
     {
         return FALSE;
     }
+
+#ifdef _WIN32
+    LUID luid;
+    HANDLE hToken;
+    TOKEN_PRIVILEGES tp;
+
+    /* try to allocate large memory pages to improve performance;   */
+    /* for this to work, the program must be run as administrator,  */
+    /* and the user's account must previously have been granted the */
+    /* "Lock Pages in Memory" privilege in the Group Policy Editor  */
+    if (OpenProcessToken(GetCurrentProcess(),
+                         TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &hToken) &&
+        LookupPrivilegeValue(NULL, SE_LOCK_MEMORY_NAME, &luid))
+    {
+        tp.PrivilegeCount = 1;
+        tp.Privileges[0].Luid = luid;
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        if (AdjustTokenPrivileges(hToken, FALSE, &tp, sizeof tp, NULL, NULL) &&
+            GetLastError() != ERROR_NOT_ALL_ASSIGNED)
+        {
+            trans_tbl = VirtualAlloc(NULL, ttentries*sizeof(ttentry),
+                                     MEM_LARGE_PAGES | MEM_RESERVE | MEM_COMMIT,
+                                     PAGE_READWRITE);
+        }
+    }
+    if (trans_tbl != NULL)
+    {
+        printf("tt allocated with large pages\n");
+    }
+    else
+    {
+        /* large pages not available; allocate regular pages; */
+        /* align on cache line boundary */
+        trans_tbl = _aligned_malloc(ttentries*sizeof(ttentry), 64);
+        if (trans_tbl == NULL)
+        {
+            return FALSE;
+        }
+    }
+#else
+    /* the linux kernel has transparent hugepage support; */
+    /* align on 2M page boundary for best chance of getting the large pages */
+    if (posix_memalign((void **)&trans_tbl, 2097152,
+                       ttentries*sizeof(ttentry)) != 0)
+    {
+        return FALSE;
+    }
+#ifdef MADV_HUGEPAGE
+    /* just in case kernel thp mode is 'madvise' instead of 'always' */
+    madvise(trans_tbl, ttentries*sizeof(ttentry), MADV_HUGEPAGE);
+#endif
+#endif
+
     /* mask's 2 lsb's are zero, to have 4 slots per bucket (1 cache line) */
     tt_mask = ttentries - 4;
-    printf("created tt with %u entries (2^%u), size=%uMiB\n",
-           ttentries, exp, (1 << (exp - 20))*(u32)sizeof(ttentry));
+    printf("created tt with %" PRIu64 " entries (2^%u), size=%" PRIu64 "MiB\n",
+           ttentries, __builtin_ctzll(ttentries),
+           ttentries*sizeof(ttentry)/1048576);
     /* force os to commit the memory now */
-    wipe_tt();
+    for (i = 0; i < ttentries; i += 256)
+    {
+        trans_tbl[i].ttsig = 0;
+    }
+    hash_init = 0x0ecf2aaef2c937b6ULL;
     return TRUE;
 }
 
@@ -83,14 +133,15 @@ bool init_tt(u32 exp)
 /* alpha = alpha value */
 /* beta = beta value */
 /* out: scoreptr -> value of position */
-/* out: bestptr -> collapsed best move, or NULL */
+/* out: bestptr -> best move, or NULL */
 /* returns: TRUE if found in table */
-bool probe_tt(bitboard *bb, int ply, int depth, s32 alpha, s32 beta, s32 *scoreptr, u64 *bestptr)
+bool probe_tt(bitboard *bb, int ply, int depth, s32 alpha, s32 beta, s32 *scoreptr, int *bestptr)
 {
-    ttentry *ttslot;
-    u32 ttsig;
-    s32 score;
+    ttentry *ttbucket;
+    ttentry ttslot;
+    u64 key;
     u64 a, b, c;
+    s32 score;
 
     /* scramble board position into a hash */
     a = bb->white + hash_init;
@@ -98,40 +149,42 @@ bool probe_tt(bitboard *bb, int ply, int depth, s32 alpha, s32 beta, s32 *scorep
     c = bb->kings + 0x9e3779b97f4a7c13ULL; /* "golden ratio", arbitrary value */
     mix64(a, b, c);
 
-    ttslot = &trans_tbl[c & tt_mask];
-    ttsig = ((u32)b ^ bb->side);
+    ttbucket = &trans_tbl[c & tt_mask];
+    key = b ^ -bb->side;
 
-    /* check max 4 slots for our signature */
+    /* lockless check of max 4 slots for our signature */
     /* 4 slots share 1 cache line, so after retrieving the first one */
     /* from main memory, the other 3 are also cached, and fast to access */
-    if (ttslot[0].ttsig != ttsig)
+
+    ttslot = ttbucket[0];
+    if (ttslot.ttsig != (key ^ ttslot.data))
     {
-        if (ttslot[1].ttsig != ttsig)
+        ttslot = ttbucket[1];
+        if (ttslot.ttsig != (key ^ ttslot.data))
         {
-            if (ttslot[2].ttsig != ttsig)
+            ttslot = ttbucket[2];
+            if (ttslot.ttsig != (key ^ ttslot.data))
             {
-                if (ttslot[3].ttsig != ttsig)
+                ttslot = ttbucket[3];
+                if (ttslot.ttsig != (key ^ ttslot.data))
                 {
                     return FALSE;
                 }
-                ttslot++;
             }
-            ttslot++;
         }
-        ttslot++;
     }
 
-    /* give caller the collapsed best move, */
+    /* give caller the best move, */
     /* to be used for move ordering if depth is insufficient */
     /* (also used to reconstruct and print the pv) */
     if (bestptr != NULL)
     {
-        *bestptr = ttslot->bestmove;
+        *bestptr = ttslot.bestmove;
     }
 
-    if (ttslot->depth >= depth)
+    if (ttslot.depth >= depth)
     {
-        score = ttslot->score;
+        score = ttslot.score;
         /* adjust dtw score for root node level */
         if (score > INFIN - MAXEXACT)
         {
@@ -142,7 +195,7 @@ bool probe_tt(bitboard *bb, int ply, int depth, s32 alpha, s32 beta, s32 *scorep
             score += ply;
         }
 
-        if (ttslot->betabound)
+        if (ttslot.betabound)
         {
             if (score >= beta)
             {
@@ -156,7 +209,7 @@ bool probe_tt(bitboard *bb, int ply, int depth, s32 alpha, s32 beta, s32 *scorep
                 *scoreptr = score;
             }
         }
-        else if (ttslot->alphabound)
+        else if (ttslot.alphabound)
         {
             if (score <= alpha)
             {
@@ -172,63 +225,6 @@ bool probe_tt(bitboard *bb, int ply, int depth, s32 alpha, s32 beta, s32 *scorep
             return TRUE;
         }
     }
-#ifdef PF
-    /* if it is likely that the bestmove's board position */
-    /* will be probed soon, prefetch its tt entry cache line */
-    if (bestptr != NULL && depth > 1)
-    {
-        u64 bestmove = *bestptr;
-
-        /* first, a little sleight of bit to construct the */
-        /* board contents using the collapsed bestmove */
-        if (bb->side == W)
-        {
-            /* remove any captured pieces */
-            b = bb->black & bestmove;
-            /* update moving piece */
-            a = bestmove - b;
-
-            if ((bb->white & bb->kings & ~bestmove) != 0)
-            {
-                /* the moving piece is a king */
-                /* update moving king and remove any captured kings */
-                c = (bb->kings ^ bb->white ^ a) & bestmove;
-            }
-            else
-            {
-                /* remove any captured kings and do promotion */
-                c = (bb->kings & bestmove) | (a & ROW1);
-            }
-        }
-        else
-        {
-            /* remove any captured pieces */
-            a = bb->white & bestmove;
-            /* update moving piece */
-            b = bestmove - a;
-
-            if ((bb->black & bb->kings & ~bestmove) != 0)
-            {
-                /* the moving piece is a king */
-                /* update moving king and remove any captured kings */
-                c = (bb->kings ^ bb->black ^ b) & bestmove;
-            }
-            else
-            {
-                /* remove any captured kings and do promotion */
-                c = (bb->kings & bestmove) | (b & ROW10);
-            }
-        }
-        /* scramble constructed board position into a hash */
-        a += hash_init;
-        b += hash_init;
-        c += 0x9e3779b97f4a7c13ULL; /* "golden ratio", arbitrary value */
-        mix64(a, b, c);
-
-        /* prefetch best move's board position tt entry cache line */
-        __builtin_prefetch(&trans_tbl[c & tt_mask], 0); /* for reading */
-    }
-#endif
     return FALSE;
 }
 
@@ -239,12 +235,12 @@ bool probe_tt(bitboard *bb, int ply, int depth, s32 alpha, s32 beta, s32 *scorep
 /* alpha = alpha value */
 /* beta = beta value */
 /* score = value of position */
-/* bestmove -> collapsed best move found by search */
-void store_tt(bitboard *bb, int ply, int depth, s32 alpha, s32 beta, s32 score, u64 bestmove)
+/* bestmove -> best move found by search */
+void store_tt(bitboard *bb, int ply, int depth, s32 alpha, s32 beta, s32 score, int bestmove)
 {
-    ttentry *ttslot;
-    u32 ttsig;
-    u64 oldbest;
+    ttentry *ttbucket;
+    ttentry ttslot;
+    u64 key;
     u64 a, b, c;
 
     /* scramble board position into a hash */
@@ -253,62 +249,59 @@ void store_tt(bitboard *bb, int ply, int depth, s32 alpha, s32 beta, s32 score, 
     c = bb->kings + 0x9e3779b97f4a7c13ULL; /* "golden ratio", arbitrary value */
     mix64(a, b, c);
 
-    ttslot = &trans_tbl[c & tt_mask];
-    ttsig = ((u32)b ^ bb->side);
+    ttbucket = &trans_tbl[c & tt_mask];
+    key = b ^ -bb->side;
 
-    /* check signature to see if current position is stored in slot 0 */
-    if (ttslot[0].ttsig == ttsig)
+    /* lockless check of signature to see if current position is stored here */
+    ttslot = ttbucket[0];
+    if (ttslot.ttsig != (key ^ ttslot.data))
     {
-        oldbest = ttslot[0].bestmove; /* set aside old best move from tt */
+        ttslot = ttbucket[1];
+        if (ttslot.ttsig != (key ^ ttslot.data))
+        {
+            ttslot = ttbucket[2];
+            if (ttslot.ttsig != (key ^ ttslot.data))
+            {
+                ttslot = ttbucket[3];
+                if (ttslot.ttsig != (key ^ ttslot.data))
+                {
+                    ttslot.bestmove = bestmove;
+                    ttslot.depth = 0;
+                }
+                ttbucket[3] = ttbucket[2];    /* move slots to make room */
+            }
+            ttbucket[2] = ttbucket[1];
+        }
+        ttbucket[1] = ttbucket[0];
     }
-    /* if not found in slot 0, try slot 1 */
-    else if (ttslot[1].ttsig == ttsig)
+
+    /* take care not to overwrite better info */
+    if (depth > ttslot.depth ||
+        (depth == ttslot.depth && (score > alpha || ttslot.alphabound)))
     {
-        oldbest = ttslot[1].bestmove; /* set aside old best move from tt */
-        ttslot[1] = ttslot[0];        /* move slots to make room */
+        /* assemble data for new slot 0 */
+        ttslot.depth = depth;
+        ttslot.alphabound = (score <= alpha);
+        ttslot.betabound = (score >= beta);
+        /* if alpha bound, keep old slot's best move, since */
+        /* the alpha fail-low's best move is near worthless */
+        if (score > alpha)
+        {
+            ttslot.bestmove = bestmove;
+        }
+        /* adjust dtw score for root node level */
+        if (score > INFIN - MAXEXACT)
+        {
+            score += ply;
+        }
+        else if (score < MAXEXACT - INFIN)
+        {
+            score -= ply;
+        }
+        ttslot.score = score;
+        ttslot.ttsig = key ^ ttslot.data;
     }
-    /* if not found in slot 1, try slot 2 */
-    else if (ttslot[2].ttsig == ttsig)
-    {
-        /* found, set aside old best move from tt */
-        oldbest = ttslot[2].bestmove;
-        ttslot[2] = ttslot[1];        /* move slots to make room */
-        ttslot[1] = ttslot[0];
-    }
-    /* if not found in slot 2, try slot 3 */
-    else if (ttslot[3].ttsig == ttsig)
-    {
-        /* found, set aside old best move from tt */
-        oldbest = ttslot[3].bestmove;
-        ttslot[3] = ttslot[2];        /* move slots to make room */
-        ttslot[2] = ttslot[1];
-        ttslot[1] = ttslot[0];
-    }
-    else
-    {
-        oldbest = bestmove;           /* there is no old best move */
-        ttslot[3] = ttslot[2];        /* move slots to make room */
-        ttslot[2] = ttslot[1];
-        ttslot[1] = ttslot[0];
-    }
-    /* store new data in slot 0 */
-    ttslot[0].ttsig = ttsig;
-    ttslot[0].depth = depth;
-    ttslot[0].score = score;
-    ttslot[0].alphabound = (score <= alpha);
-    ttslot[0].betabound = (score >= beta);
-    /* if alpha bound, prefer old slot's best move, since */
-    /* the alpha fail-low's best move is near worthless */
-    ttslot[0].bestmove = (score <= alpha) ? oldbest : bestmove;
-    /* adjust dtw score for root node level */
-    if (score > INFIN - MAXEXACT)
-    {
-        ttslot[0].score += ply;
-    }
-    else if (score < MAXEXACT - INFIN)
-    {
-        ttslot[0].score -= ply;
-    }
+    ttbucket[0] = ttslot;
 }
 
 /* recursive part of finding the PV continuation moves in */
@@ -316,12 +309,13 @@ void store_tt(bitboard *bb, int ply, int depth, s32 alpha, s32 beta, s32 score, 
 /* because table entries may have been overwritten. */
 /* bb -> current board */
 /* ply = ply level */
-static void print_pvmoves(bitboard *bb, int ply)
+/* returns: nr. of chars written, excluding nul */
+static int sprint_pvmoves(char *str, bitboard *bb, int ply)
 {
     movelist list;
-    u64 bestmove;
+    int bestmove;
     s32 score;
-    int m;
+    int m, len = 0;
 
     /* find next move, alpha- or beta-bound score is fine, too */
     /* (20 is an arbitrary limit, also preventing cycles */
@@ -331,24 +325,30 @@ static void print_pvmoves(bitboard *bb, int ply)
         gen_moves(bb, &list, NULL, TRUE);
         for (m = 0; m < list.count; m++)
         {
-            if ((list.move[m].white | list.move[m].black) == bestmove)
+            if (move_square(&list.move[m], FROMTO) == bestmove)
             {
-                print_move(&list.move[m]);
-                print_pvmoves(&list.move[m], ply + 1); /* recurse */
-                return;
+                len += sprint_move(&str[len], &list.move[m]);
+                len += sprint_pvmoves(&str[len], &list.move[m], ply + 1); /* recurse */
+                return len;
             }
         }
     }
     /* no bestmove found in transposition table or among valid moves */
-    printf("\n");    /* terminate the move list */
-    print_board(bb); /* also print the resulting board diagram */
+    len += sprintf(&str[len], "\n");    /* terminate the move list */
+    len += sprint_board(&str[len], bb); /* also print the resulting board diagram */
+    return len;
 }
 
-/* print the principal variation */
+/* print the principal variation to string */
 /* the ply0 move has been made, find the rest in the tt */
+/* str -> destination string, must be at least 356 chars */
 /* ply0mvptr -> the root move to start from */
-void print_pv(bitboard *ply0mvptr)
+/* returns: nr. of chars written, excluding nul */
+int sprint_pv(char *str, bitboard *ply0mvptr)
 {
-    print_move(ply0mvptr);
-    print_pvmoves(ply0mvptr, 1);
+    int len;
+
+    len = sprint_move(str, ply0mvptr);
+    len += sprint_pvmoves(&str[len], ply0mvptr, 1);
+    return len;
 }

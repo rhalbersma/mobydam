@@ -1,0 +1,87 @@
+% variations of writing the same move in different ways,
+% to check how liberally PDN readers treat disambiguation.
+
+[Round "1"]
+[FEN "B:W7,10,12,13,23,24,33,34,38:B3,K5,6,41"]
+
+1... 5x8x43 { as written by dam 2.2 }
+*
+
+[Round "2"]
+[FEN "B:W7,10,12,13,23,24,33,34,38:B3,K5,6,41"]
+
+1... 5x17x43 { dam 2.2 considers it ambiguous }
+*
+
+[Round "3"]
+[FEN "B:W7,10,12,13,23,24,33,34,38:B3,K5,6,41"]
+
+1... 5x8x17x43 { dam 2.2 considers it ambiguous }
+*
+
+[Round "4"]
+[FEN "B:W7,10,12,13,23,24,33,34,38:B3,K5,6,41"]
+
+1... 5x8x21x43 { dam 2.2 likes it }
+*
+
+[Round "5"]
+[FEN "B:W7,10,12,13,23,24,33,34,38:B3,K5,6,41"]
+
+1... 5x19x8x17x39x30x19x32x43 { as written by moby dam; dam 2.2 reads it wrong }
+*
+
+[Round "6"]
+[FEN "B:W7,10,12,13,23,24,33,34,38:B3,K5,6,41"]
+
+1... 5x14x28x39x30x19x8x21x43 { is valid alternate; note that 21 and 28 are not turning points in moby dam's version above }
+*
+
+[Round "7"]
+[FEN "B:W7,10,12,13,23,24,33,34,38:B3,K5,6,41"]
+
+1... 5x19x28x39x30x19x8x21x43 { not landing on 14 as it should, but on 19 }
+*
+
+[Round "8"]
+[FEN "B:W7,10,12,13,23,24,33,34,38:B3,K5,6,41"]
+
+1... 5x28x39x30x8x21x43 { continuing straight = without landing inbetween }
+*
+
+[Round "9"]
+[FEN "B:W7,10,12,13,23,24,33,34,38:B3,K5,6,41"]
+
+1... 5x43 <10, 12, 13, 23, 24, 33, 34, 38> { pdn 3.1 proposed format }
+*
+
+[Round "10"]
+[FEN "B:W7,10,12,13,23,24,33,34,38:B3,K5,6,41"]
+
+1... 5x43 <12> { pdn 3.1 proposed format, just enough for disambiguation }
+*
+
+[Round "11"]
+[FEN "B:W7,10,12,13,23,24,33,34,38:B3,K5,6,41"]
+
+1... 5x10x12x13x23x24x33x34x38x43 { irregular; captured piece(s) in the middle }
+*
+
+[Round "12"]
+[FEN "B:W7,10,12,13,23,24,33,34,38:B3,K5,6,41"]
+
+1... 5x43x12 { irregular; captured piece(s) at the end }
+*
+
+[Round "13"]
+[FEN "B:W7,10,12,13,23,24,33,34,38:B3,K5,6,41"]
+
+1... 5x8x28x43 { dam 2.2 likes it, moby dam pdnreader considers it ambiguous }
+*
+
+[Round "14"]
+[FEN "B:W7,10,12,13,23,24,33,34,38:B3,K5,6,41"]
+
+1... 5x21x43 { dam 2.2 likes it, moby dam pdnreader considers it ambiguous }
+*
+

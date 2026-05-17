@@ -1,6 +1,6 @@
 Compiling Moby Dam in Linux
 
-  For gcc 64-bit:
+  For gcc or clang 64-bit:
   In the 'main' subdirectory, give command 'make'.
 
 Compiling Moby Dam in Windows
@@ -8,8 +8,8 @@ Compiling Moby Dam in Windows
   If you use Cygwin 64-bit:
   In the 'main' subdirectory, give command 'make'.
 
-  If you use Mingw-w64:
+  If you use MSYS2 / Mingw-w64:
   In the 'main' subdirectory, give command 'make win'.
 
-  If you use Visual Studio Express 2015:
+  If you use Visual Studio:
   In the 'win' subdirectory, doubleclick 'mobydam.sln'.

@@ -36,19 +36,19 @@ void init_book(char *bookfile)
     ret = stat(bookfile, &statbuf);
     if (ret != 0)
     {
-        printf("init_book: can't find book file %s\n", bookfile);
+        fprintf(stderr, "init_book: can't find book file %s\n", bookfile);
         return;
     }
     fp = fopen(bookfile, "rb");
     if (fp == NULL)
     {
-        printf("init_book: can't open book file %s\n", bookfile);
+        fprintf(stderr, "init_book: can't open book file %s\n", bookfile);
         return;
     }
     book_size = statbuf.st_size/sizeof(bitboard);
     if (book_size == 0)
     {
-        printf("init_book: %s is an empty book file\n", bookfile);
+        fprintf(stderr, "init_book: %s is an empty book file\n", bookfile);
         fclose(fp);
         return;
     }
@@ -58,8 +58,8 @@ void init_book(char *bookfile)
     }
     if (book_positions == NULL)
     {
-        printf("init_book: can't allocate memory for book size = %u\n",
-               (u32)book_size);
+        fprintf(stderr, "init_book: can't allocate memory for book size = %"
+                PRIu64 "\n", book_size);
         fclose(fp);
         book_size = 0;
         return;
@@ -68,12 +68,12 @@ void init_book(char *bookfile)
     fclose(fp);
     if (size != book_size)
     {
-        printf("init_book: read %u instead of %u entries in book file %s\n",
-                (u32)size, (u32)book_size, bookfile);
+        fprintf(stderr, "init_book: can't read all %" PRIu64
+                        " entries in book file %s\n", book_size, bookfile);
         book_size = 0;
         return;
     }
-    printf("book positions = %u\n", (u32)book_size);
+    printf("%" PRIu64 " book positions loaded from %s\n", book_size, bookfile);
     return;
 }
 
@@ -115,9 +115,8 @@ bool get_bookmove(movelist *listptr)
     }
 
     /* find current board position in the book */
-    bptr = (bitboard *) bsearch(listptr->bb, book_positions,
-                                book_size, sizeof(bitboard),
-                                (__compar_fn_t) bb_compare);
+    bptr = bsearch(listptr->bb, book_positions, book_size,
+                   sizeof(bitboard), (__compar_fn_t) bb_compare);
     if (bptr == NULL)
     {
         return FALSE; /* not in book now */
@@ -126,9 +125,8 @@ bool get_bookmove(movelist *listptr)
     for (m = 0; m < listptr->count; m++)
     {
         /* find each move's board position in the book */
-        bptr = (bitboard *) bsearch(&listptr->move[m], book_positions,
-                                book_size, sizeof(bitboard),
-                                (__compar_fn_t) bb_compare);
+        bptr = bsearch(&listptr->move[m], book_positions, book_size,
+                       sizeof(bitboard), (__compar_fn_t) bb_compare);
         if (bptr != NULL)
         {
             n++;      /* count valid moves that are present in book */
@@ -142,9 +140,8 @@ bool get_bookmove(movelist *listptr)
     for (m = 0; m < listptr->count; m++)
     {
         /* find each move's board position in the book */
-        bptr = (bitboard *) bsearch(&listptr->move[m], book_positions,
-                                book_size, sizeof(bitboard),
-                                (__compar_fn_t) bb_compare);
+        bptr = bsearch(&listptr->move[m], book_positions, book_size,
+                       sizeof(bitboard), (__compar_fn_t) bb_compare);
         if (bptr != NULL)
         {
             if (bptr->moveinfo == 3)              /* very good (!!) move? */
@@ -156,13 +153,15 @@ bool get_bookmove(movelist *listptr)
     }
     if (bptr == NULL || bptr->moveinfo != 3)
     {
-        x = rand()%x;
+        if (x > 0)
+        {
+            x = rand()%x;
+        }
         for (m = 0; m < listptr->count; m++)
         {
             /* find each move's board position in the book */
-            bptr = (bitboard *) bsearch(&listptr->move[m], book_positions,
-                                        book_size, sizeof(bitboard),
-                                        (__compar_fn_t) bb_compare);
+            bptr = bsearch(&listptr->move[m], book_positions, book_size,
+                           sizeof(bitboard), (__compar_fn_t) bb_compare);
             if (bptr != NULL)
             {
                 x -= annot_weight(bptr->moveinfo, n);
@@ -174,7 +173,7 @@ bool get_bookmove(movelist *listptr)
         }
         if (x >= 0)
         {
-            printf("get_bookmove: sanity check failed\n");
+            printf("get_bookmove: only poor moves found\n");
             return FALSE;
         }
     }

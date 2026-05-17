@@ -23,10 +23,7 @@
 
 bool debug_info = FALSE;
 bool merge_dup = FALSE;
-
-/* sneaky direct access to loaded book */
-extern bitboard *book_positions;
-extern size_t book_size;
+char book_file[PATH_MAX] = "book.opn"; /* opening book filename */
 
 /* compare two moves lexicographically */
 /* bb1 -> move 1 */
@@ -84,9 +81,8 @@ static void dump_tree(bitboard *bb, int ply)
     for (m = 0; m < list.count; m++)
     {
         /* is the move's board position in the book? */
-        bptr = (bitboard *) bsearch(&list.move[m], book_positions,
-                                    book_size, sizeof(bitboard),
-                                    (__compar_fn_t) bb_compare);
+        bptr = bsearch(&list.move[m], book_positions, book_size,
+                       sizeof(bitboard), (__compar_fn_t) bb_compare);
         if (bptr != NULL)
         {
             len = sprint_move(mvstr, &list.move[m]);
@@ -158,18 +154,20 @@ static void dump_tree(bitboard *bb, int ply)
 int main(int argc, char *argv[])
 {
     int opt;
-    char *bookfile;
-    bitboard initbrd;
+    bitboard brd;
 
     while (TRUE)
     {
-        opt = getopt(argc, argv, "dm");
+        opt = getopt(argc, argv, "b:dm");
         if (opt == -1)
         {
             break;
         }
         switch (opt)
         {
+        case 'b':
+            strncpy(book_file, optarg, sizeof book_file - 1);
+            break;
         case 'd':
             debug_info = TRUE;
             break;
@@ -177,27 +175,30 @@ int main(int argc, char *argv[])
             merge_dup = TRUE;
             break;
         default:
-            printf("Usage: %s [-d] [-m] bookfile...\n", argv[0]);
-            printf("  -d = print lots of extra debug info\n"
+            printf("Usage: %s [-b bookfile] [-d] [-m] [FEN]\n", argv[0]);
+            printf("  -b bookfile = file name of opening book\n"
+                   "       (default: book.opn)\n"
+                   "  -d = print lots of extra debug info\n"
                    "  -m = merge duplicate subtrees reached through transpositions\n"
-                   "  bookfile = opening book to dump\n");
+                   "  FEN = root of subtree to dump\n"
+                   "       (default: whole tree)\n");
             exit(EXIT_FAILURE);
         }
     }
 
-    init_board(&initbrd);
-    while (optind < argc)
+    init_book(book_file);
+    if (book_size == 0)
     {
-        bookfile = argv[optind++];
-        printf("processing %s\n", bookfile);
-        init_book(bookfile);
-        if (book_size == 0)
-        {
-            continue;
-        }
-
-        dump_tree(&initbrd, 0); /* start at the root node */
+        exit(EXIT_FAILURE);
     }
-
+    init_board(&brd);
+    if (optind < argc)
+    {
+        if (!setup_fen(&brd, argv[optind]))
+        {
+            exit(EXIT_FAILURE);
+        }
+    }
+    dump_tree(&brd, 0);
     return EXIT_SUCCESS;
 }

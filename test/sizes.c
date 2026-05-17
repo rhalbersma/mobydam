@@ -21,28 +21,41 @@
 
 #include "test.h"
 
-typedef struct {
-    char weight[4];
-} featentry;
-featentry feat[13];
+bool debug_info = FALSE;
+
+static s16 tbl_pat[4][9*6561];
+
+typedef struct {               /* killer store per ply */
+    int k1;
+    int k2;
+} kilst;
+
+static kilst killer_list[8][MAXPLY]; /* killer store for all threads/plies */
+
+static movelist list;
 
 int main(int argc, char *argv[])
 {
-    printf("sizeof(u8)=%u\n", (u32) sizeof(u8));
-    printf("sizeof(u16)=%u\n", (u32) sizeof(u16));
-    printf("sizeof(u32)=%u\n", (u32) sizeof(u32));
-    printf("sizeof(u64)=%u\n", (u32) sizeof(u64));
-    printf("sizeof(char)=%u\n", (u32) sizeof(char));
-    printf("sizeof(short)=%u\n", (u32) sizeof(short));
-    printf("sizeof(int)=%u\n", (u32) sizeof(int));
-    printf("sizeof(long)=%u\n", (u32) sizeof(long));
-    printf("sizeof(long long)=%u\n", (u32) sizeof(long long));
-    printf("sizeof(bitboard)=%u\n", (u32) sizeof(bitboard));
-    printf("sizeof(movelist)=%u\n", (u32) sizeof(movelist));
-    printf("sizeof(lnlist)=%u\n", (u32) sizeof(lnlist));
-    printf("sizeof(ttentry)=%u\n", (u32) sizeof(ttentry));
-    printf("sizeof(featentry)=%u\n", (u32) sizeof(featentry));
-    printf("sizeof feat=%u\n", (u32) sizeof feat);
-    printf("sizeof(endhf)=%u\n", (u32) sizeof(endhf));
+    printf("sizeof(u8)=%" PRIu64 "\n", sizeof(u8));
+    printf("sizeof(u16)=%" PRIu64 "\n", sizeof(u16));
+    printf("sizeof(u32)=%" PRIu64 "\n", sizeof(u32));
+    printf("sizeof(u64)=%" PRIu64 "\n", sizeof(u64));
+    printf("sizeof(char)=%" PRIu64 "\n", sizeof(char));
+    printf("sizeof(short)=%" PRIu64 "\n", sizeof(short));
+    printf("sizeof(int)=%" PRIu64 "\n", sizeof(int));
+    printf("sizeof(long)=%" PRIu64 "\n", sizeof(long));
+    printf("sizeof(long long)=%" PRIu64 "\n", sizeof(long long));
+    printf("sizeof(float)=%" PRIu64 "\n", sizeof(float));
+    printf("sizeof(double)=%" PRIu64 "\n", sizeof(double));
+    printf("sizeof(bitboard)=%" PRIu64 "\n", sizeof(bitboard));
+    printf("sizeof(movelist)=%" PRIu64 "\n", sizeof(movelist));
+    printf("sizeof list.move[0]=%" PRIu64 "\n", sizeof list.move[0]);
+    printf("sizeof(lnlist)=%" PRIu64 "\n", sizeof(lnlist));
+    printf("sizeof(ttentry)=%" PRIu64 "\n", sizeof(ttentry));
+    printf("sizeof(endhf)=%" PRIu64 "\n", sizeof(endhf));
+    printf("sizeof killer_list=%" PRIu64 "\n", sizeof killer_list);
+    printf("sizeof killer_list[0]=%" PRIu64 "\n", sizeof killer_list[0]);
+    printf("sizeof tbl_pat=%" PRIu64 "\n", sizeof tbl_pat);
+    printf("sizeof tbl_pat[0]=%" PRIu64 "\n", sizeof tbl_pat[0]);
     return EXIT_SUCCESS;
 }

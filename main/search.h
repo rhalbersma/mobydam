@@ -17,6 +17,8 @@
     along with Moby Dam.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#define MAXTHR 8  /* max number of concurrent threads */
+
 extern void clear_hist(void);
 extern void engine_think(movelist *listptr, int maxdepth);
 extern bool engine_ponder(bitboard *bb, int maxdepth);

@@ -21,11 +21,7 @@
 
 #include "test.h"
 
-extern u64 end_acc[7];         /* access statistics */
-extern s32 db_threshold;       /* egdb win/loss score cutoff threshold */
-
 bool debug_info = FALSE;
-u64 end_tick;
 int end_pos[8];                /* for endgame verification */
 int end_pc[8] = {MW, MB, -1, -1, -1, -1, -1, -1};
 char db_dirs[PATH_MAX] = ".";  /* directory/ies of database files */
@@ -66,7 +62,6 @@ static void comp_ce(bitboard *bb)
         printf("no direct endgame value\n");
         print_board(bb);
         exit(EXIT_FAILURE);
-        return;
     }
     gen_moves(bb, &list, NULL, TRUE);       /* generate all moves */
     pvv = -INFIN;
@@ -120,7 +115,6 @@ static void comp_iterate(bitboard *bb, int i)
         }
         for (p = 0; p < i; p++)
         {
-#pragma GCC diagnostic ignored "-Warray-bounds"
             if (end_pos[i] == end_pos[p]
             || (end_pos[i] < end_pos[p] && end_pc[i] == end_pc[p]))
             {
@@ -216,9 +210,7 @@ int main(int argc, char *argv[])
     empty_board(&brd);
     comp_iterate(&brd, 0);
 
-    printf("egdb err=%" PRIu64 " 2pc=%" PRIu64 " 3pc=%" PRIu64 " 4pc=%" PRIu64
-           " 5pc=%" PRIu64 " 6pc=%" PRIu64 "\n", end_acc[0], 
-           end_acc[2], end_acc[3], end_acc[4], end_acc[5], end_acc[6]);
+    printf("egdb errors=%" PRIu64 "\n", end_err);
 
     return EXIT_SUCCESS;
 }

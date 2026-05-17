@@ -21,6 +21,8 @@
 
 #include "test.h"
 
+bool debug_info = FALSE;
+
 /* generate and display all valid moves for a board position */
 int main(int argc, char *argv[])
 {
