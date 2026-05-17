@@ -44,7 +44,7 @@ int main(int argc, char *argv[])
 
     print_board(&brd);
 
-    gen_moves(&brd, &list, &longnot, TRUE);
+    gen_moves(&brd, &list, longnot.move, TRUE);
     printf("nr. of moves = %d\n", list.count);
     for (i = 0; i < list.count; i++)
     {

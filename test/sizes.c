@@ -47,6 +47,7 @@ int main(int argc, char *argv[])
     printf("sizeof(long long)=%" PRIu64 "\n", sizeof(long long));
     printf("sizeof(float)=%" PRIu64 "\n", sizeof(float));
     printf("sizeof(double)=%" PRIu64 "\n", sizeof(double));
+    printf("sizeof(bool)=%" PRIu64 "\n", sizeof(bool));
     printf("sizeof(bitboard)=%" PRIu64 "\n", sizeof(bitboard));
     printf("sizeof(movelist)=%" PRIu64 "\n", sizeof(movelist));
     printf("sizeof list.move[0]=%" PRIu64 "\n", sizeof list.move[0]);

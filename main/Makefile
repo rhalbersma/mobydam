@@ -1,5 +1,7 @@
 CC = gcc
-
+#CC = clang
+#CC = gcc -std=c2x -fanalyzer
+CFLAGS += -DLOGF
 CFLAGS += -DETC -DLMR -DKIL -DCUT
 CFLAGS += -g -Wall -mpopcnt -pthread
 CFLAGS += -O3 -flto
@@ -16,9 +18,9 @@ COBJS = $(CSRCS:.c=.o)
 CHDRS = $(CSRCS:.c=.h) core.h
 
 # main files:
-SRCS = dxp.c pdn.c search.c
+SRCS = main.c pdn.c search.c
 OBJS = $(SRCS:.c=.o)
-HDRS = $(SRCS:.c=.h) main.h
+HDRS = $(SRCS:.c=.h)
 
 lin: mobydam
 win: mobydam.exe
@@ -29,7 +31,7 @@ $(OBJS): $(HDRS) $(CHDRS) Makefile
 %.o: %.c
 	$(CC) $(CFLAGS) -c $<
 
-dxp.o: $(SRCS) $(HDRS) $(CSRCS) $(CHDRS)
+main.o: $(SRCS) $(HDRS) $(CSRCS) $(CHDRS)
 	$(CC) $(CFLAGS) -DCFLAGS="$(CFLAGS)" -c $<
 
 mobydam: $(OBJS) $(COBJS)
@@ -39,4 +41,4 @@ mobydam.exe: $(OBJS) $(COBJS)
 	$(CC) $(CFLAGS) -o $@ $+ -lws2_32 -lwinmm
 
 clean:
-	rm -f mobydam mobydam.exe *.o *.gcda *.gcno gmon.out
+	rm -f mobydam mobydam.exe *.o *.gcda *.gcno gmon.out *.dis

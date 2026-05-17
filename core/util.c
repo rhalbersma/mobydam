@@ -443,7 +443,7 @@ void print_move(bitboard *mvptr)
     char mvstr[7];
 
     sprint_move(mvstr, mvptr);
-    fputs(mvstr, stdout);
+    fputs(mvstr, fp_log);
 }
 
 /* print move in long notation to string */
@@ -486,7 +486,29 @@ void print_move_long(movelist *listptr, int m)
     char mvstr[94];
 
     sprint_move_long(mvstr, listptr, m);
-    fputs(mvstr, stdout);
+    fputs(mvstr, fp_log);
+}
+
+/* print move to string in hub format */
+/* str -> destination string, must be at least 94 chars */
+/* mvptr -> move structure */
+/* returns: nr. of chars written, excluding nul */
+int sprint_move_hub(char *str, bitboard *mvptr)
+{
+    u64 capt, captbits;
+    int len;
+
+    captbits = move_captbits(mvptr);
+    len = sprintf(str, "%d%c%d", move_square(mvptr, FROM), 
+                  (captbits != 0) ? 'x' : '-', move_square(mvptr, TO));
+    while (captbits != 0)
+    {
+        capt = captbits & -captbits;
+        captbits -= capt;
+        len += sprintf(&str[len], "x%d", conv_to_square(capt));
+    }
+    len += sprintf(&str[len], " ");
+    return len;
 }
 
 /* print diagram of board in ascii graphics to string */
@@ -539,7 +561,7 @@ void print_board(bitboard *bb)
     char str[235];
 
     sprint_board(str, bb);
-    fputs(str, stdout);
+    fputs(str, fp_log);
 }
 
 /* determine draw by repetition or aimless king moves, using rules from */

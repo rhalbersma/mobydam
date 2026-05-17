@@ -183,18 +183,6 @@ static void write_pos(bitboard *bb, bitboard *mvptr)
                  popcount(bm & (COL8 | COL9 | COL10)));
     fprintf(fp_out, "%d,", distr);
 #endif
-#ifdef TEMPO
-    int tempo = 0; /* tempo: degree of advancement */
-    tempo += 1*popcount(wm & (ROW9 | ROW7 | ROW5 | ROW3)) +
-             2*popcount(wm & (ROW8 | ROW7 | ROW4 | ROW3)) +
-             4*popcount(wm & (ROW6 | ROW5 | ROW4 | ROW3)) +
-             8*popcount(wm & (ROW2));
-    tempo -= 1*popcount(bm & (ROB9 | ROB7 | ROB5 | ROB3)) +
-             2*popcount(bm & (ROB8 | ROB7 | ROB4 | ROB3)) +
-             4*popcount(bm & (ROB6 | ROB5 | ROB4 | ROB3)) +
-             8*popcount(bm & (ROB2));
-    fprintf(fp_out, "%d,", tempo);
-#endif
 
     /* label (game result) */
     fprintf(fp_out, "%s\n", str_outcome[pdn_numresult]);
@@ -729,7 +717,7 @@ static bool load_moves(bitboard *bb)
             }
         }
 
-        gen_moves(&brd, &list, &ln, TRUE); /* generate all valid moves */
+        gen_moves(&brd, &list, ln.move, TRUE); /* generate all valid moves */
         match = 0;
 
         /* the simple case handles plain moves and most captures; */

@@ -24,6 +24,7 @@
 #include "../win/getopt.h"
 #include <process.h>
 #include <intrin.h>
+#include <io.h>
 #else
 #define _GNU_SOURCE 1
 #include <sys/time.h>
@@ -241,7 +242,6 @@ typedef uint32_t u32;
 typedef int16_t  s16;
 typedef uint16_t u16;
 typedef uint8_t   u8;
-typedef u32     bool;
 
 #if !defined(__COMPAR_FN_T) && !defined(__compar_fn_t_defined)
 typedef int (*__compar_fn_t) (const void *, const void *);
@@ -256,6 +256,8 @@ __inline static u32 __builtin_clzll(u64 x) {u32 i; _BitScanReverse64(&i, x); ret
 #pragma warning(disable: 4267) // conversion from 'size_t' to 'int', possible loss of data
 #pragma warning(disable: 26451) // arithmetic overflow: using operator, then casting result
 #pragma warning(disable: 6053) // prior call to strncpy might not zero-terminate string
+#pragma warning(disable: 6258) // TerminateThread does not allow proper thread clean up
+#pragma warning(disable: 6054) // scanf target string might not be zero-terminated
 #define strcasecmp _stricmp 
 #define strncasecmp _strnicmp 
 #define usleep(x) Sleep((x)/1000)
@@ -266,6 +268,11 @@ __inline static u32 __builtin_clzll(u64 x) {u32 i; _BitScanReverse64(&i, x); ret
 #define popcount __builtin_popcountll
 #endif
 
+#if defined __STDC_VERSION__ && __STDC_VERSION__ > 201710L
+#include <stdbool.h>
+#else
+typedef uint32_t bool;
+#endif
 #ifndef FALSE
 #define FALSE ((bool)0)
 #endif
@@ -280,9 +287,16 @@ __inline static u32 __builtin_clzll(u64 x) {u32 i; _BitScanReverse64(&i, x); ret
 #define max(x,y) (((x)>(y))?(x):(y))
 #endif
 
+#define logf(...) fprintf(fp_log, __VA_ARGS__)
+#ifdef LOGF
+extern FILE *fp_log; /* engine log file ptr */
+#else
+#define fp_log stdout
+#endif
+
 #ifdef _DEBUG
 extern bool debug_info; /* whether to print extra debug info */
-#define debugf if (debug_info) printf
+#define debugf(...) if (debug_info) fprintf(fp_log, __VA_ARGS__)
 #else
 #define debugf(...)
 #endif

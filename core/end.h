@@ -38,6 +38,7 @@ typedef struct {                 /* end game info file structure */
 } endhf;
 
 extern u64 end_err;              /* error count */
+extern int bb_size;              /* max piece count for endgame tables */
 
 extern bool endgame_dtw(bitboard *bb, int ply, s32 *valp);
 extern bool endgame_wdl(bitboard *bb, s32 *valp);

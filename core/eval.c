@@ -91,20 +91,6 @@ s32 eval_board(bitboard *bb)
     debugf("DISTR %d %d\n", distr, ftval);
     score += ftval;
 #endif
-#ifdef TEMPO
-    int tempo = 0; /* tempo: degree of advancement */
-    tempo += 1*popcount(wm & (ROW9 | ROW7 | ROW5 | ROW3)) +
-             2*popcount(wm & (ROW8 | ROW7 | ROW4 | ROW3)) +
-             4*popcount(wm & (ROW6 | ROW5 | ROW4 | ROW3)) +
-             8*popcount(wm & (ROW2));
-    tempo -= 1*popcount(bm & (ROB9 | ROB7 | ROB5 | ROB3)) +
-             2*popcount(bm & (ROB8 | ROB7 | ROB4 | ROB3)) +
-             4*popcount(bm & (ROB6 | ROB5 | ROB4 | ROB3)) +
-             8*popcount(bm & (ROB2));
-    ftval = tempo*tbl_feat[phase][TEMPO];
-    debugf("TEMPO %d %d\n", tempo, ftval);
-    score += ftval;
-#endif
 
     /* patterns */
 
@@ -279,7 +265,7 @@ static bool load_table(int phase, char *file)
         }
     }
     fclose(fp);
-    printf("success loading %s\n", file);
+    logf("success loading %s\n", file);
     return TRUE;
 }
 
@@ -316,7 +302,7 @@ bool init_eval(char *dirs)
         dbpath = locate_dbfile(dirs, weightfile);
         if (!load_table(phase, dbpath))
         {
-            printf("init_eval: error loading table %s\n", weightfile);
+            logf("init_eval: error loading table %s\n", weightfile);
             result = FALSE;
         }
     }

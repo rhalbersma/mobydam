@@ -354,7 +354,7 @@ static void one_game(char *msg, int firstmover)
     tcp_send(1 - firstmover, msg, strlen(msg) + 1);
     do {
         /* wait for the gameacc */
-        poll_event(1000);
+        poll_event(100);
     } while (game_state[1 - firstmover] != INPROG);
 
     /* then set up the side that moves first, */
@@ -364,14 +364,14 @@ static void one_game(char *msg, int firstmover)
     tcp_send(firstmover, msg, strlen(msg) + 1);
     do {
         /* wait for the gameacc */
-        poll_event(1000);
+        poll_event(100);
     } while (game_state[firstmover] != INPROG);
 
     game_number++;
     printf("game %d started\n", game_number);
     do {
         /* exchange moves until gameend */
-        poll_event(1000);
+        poll_event(100);
     } while (game_state[0] != IDLE || game_state[1] != IDLE);
     printf("game %d finished\n", game_number);
 
@@ -409,13 +409,16 @@ int main(int argc, char *argv[])
 
     while (TRUE)
     {
-        opt = getopt(argc, argv, "m:t:1:2:");
+        opt = getopt(argc, argv, "dm:t:1:2:");
         if (opt == -1)
         {
             break; /* done */
         }
         switch (opt)
         {
+        case 'd':
+            debug_info = TRUE;
+            break;
         case 'm':
             game_moves = atoi(optarg);
             break;
@@ -447,8 +450,9 @@ int main(int argc, char *argv[])
             sscanf(line, "%s %s", tcp_host[i], tcp_port[i]); /* both */
             break;
         default:
-            printf("Usage: %s [-m n] [-t n] [-1 host:port] [-2 host:port] matchfile\n", argv[0]);
-            printf("  -m n = moves per game (default: 80)\n"
+            printf("Usage: %s [-d] [-m n] [-t n] [-1 host:port] [-2 host:port] matchfile\n", argv[0]);
+            printf("  -d = print extra debug info\n"
+                   "  -m n = moves per game (default: 80)\n"
                    "  -t n = time per game (minutes) (default: 999)\n"
                    "         (may be a fraction, e.g. 2.5 or .17, if engines support it)\n"
                    "  -1 host:port = hostname and port of first engine (default: localhost:27531)\n"

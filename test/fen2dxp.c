@@ -78,7 +78,7 @@ int main(int argc, char *argv[])
     n = 0;
     while (fgets(line, sizeof line, stdin) != NULL)
     {
-        if (strncmp(line, "[FEN \"", 6) == 0)
+        if (strncmp(line, "[FEN \"", 6) == EQUAL)
         {
             n++;
             printf("%d - ", n);

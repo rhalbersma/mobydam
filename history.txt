@@ -24,3 +24,5 @@ Implemented multi-threaded search as Lazy SMP.
 Implemented pattern/region based evaluation, similar to what
 Scan, Kingsrow and DragonDraughts are doing.
 
+2026-05-15 fifth release
+Added support for the hub protocol.

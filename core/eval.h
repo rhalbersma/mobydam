@@ -26,7 +26,6 @@
 /* features */
 #define MEN     0    /* difference in count of white vs black men */
 #define DISTR   1    /* distribution (balance) over wings */
-//#define TEMPO   2    /* tempo: degree of advancement */
 
 #define VAL_MAN 10000      /* the value of a man */
 

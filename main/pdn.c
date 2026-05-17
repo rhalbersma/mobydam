@@ -145,7 +145,7 @@ static void write_pdnmove(FILE *fp, bitboard *bb)
     lnlist longnotation;
     char str[94];
 
-    gen_moves(bb->parent, &list, &longnotation, TRUE); /* generate all moves */
+    gen_moves(bb->parent, &list, longnotation.move, TRUE); /* generate all moves */
     uselong = FALSE;
     mv = 0;
     for (m = 0; m < list.count; m++)
@@ -216,11 +216,13 @@ void log_pdnstartstop(bitboard *bb)
 {
     FILE *fp;
     char pdnfile[PATH_MAX];
+    char limits[PATH_MAX];
     char hostname[33];
-    char eng[65], opp[65], nrmoves[12];
+    char eng[65], opp[65];
+    char nrmoves[12], nrinc[12];
     char *result;
     struct tm *tmptr;
-    int used;
+    int used, len;
 
     if (game_inprog && !pdnlog_inprog)
     {
@@ -238,7 +240,7 @@ void log_pdnstartstop(bitboard *bb)
         fp = fopen(pdnfile, "a");
         if (fp == NULL)
         {
-            printf("can't open pdn logfile %s\n", pdnfile);
+            logf("can't open pdn logfile %s\n", pdnfile);
             pdnlog_inprog = FALSE;
             return;
         }
@@ -285,19 +287,39 @@ void log_pdnstartstop(bitboard *bb)
         {
             sprintf(nrmoves, "%d/", playtime_moves);
         }
-        eng[0] = '\0';
-        if (test_depth != 0 || test_time != 0) /* show test restrictions */
+        nrinc[0] = '\0';
+        if (playtime_inc > 0)
         {
-            sprintf(eng, " { depth limit = %d, time limit = %u ms/move }",
-                    test_depth, test_time);
+            sprintf(nrinc, "+%d", playtime_inc/1000);
         }
-        fprintf(fp, "[TimeControl \"%s%d\"]%s\n",
-                nrmoves, playtime_period/1000, eng);
+        limits[0] = '\0';
+        if (test_depth != 0 || test_nodes != 0 || test_time != 0) 
+        {
+            /* show test restrictions */
+            len = sprintf(limits, " { ");
+            if (test_depth != 0)
+            {
+                len += sprintf(&limits[len], "depth limit = %d ", test_depth);
+            }
+            if (test_nodes != 0)
+            {
+                len += sprintf(&limits[len], "node limit = %" PRIu64 " ",
+                               test_nodes);
+            }
+            if (test_time != 0)
+            {
+                len += sprintf(&limits[len], "move time limit = %.3lf ",
+                               (double)test_time/1000.0);
+            }
+            sprintf(&limits[len], "}");
+        }
+        fprintf(fp, "[TimeControl \"%s%d%s\"]%s\n",
+                nrmoves, playtime_period/1000, nrinc, limits);
 
         /* time used is rounded down to whole seconds */
-        used = (playtime_period - timeleft_period)/1000;
+        used = timeused_period/1000;
         sprintf(eng, "%d:%02d:%02d", used/3600, used/60%60, used%60);
-        used = (playtime_period - timeleft_opponent)/1000;
+        used = timeused_opponent/1000;
         sprintf(opp, "%d:%02d:%02d", used/3600, used/60%60, used%60);
         fprintf(fp, "[WhiteTime \"%s\"]\n", (our_side == W) ? eng : opp);
         fprintf(fp, "[BlackTime \"%s\"]\n", (our_side != W) ? eng : opp);

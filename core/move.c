@@ -785,11 +785,11 @@ static void genmoves_noncapt(bitboard *bb, movelist *listptr)
 /* lnptr -> long notation array to be constructed, or NULL */
 /* genall = if TRUE, generate all valid moves including non-captures */
 /*          if FALSE, generate captures only */
-void gen_moves(bitboard *bb, movelist *listptr, lnlist *lnptr, bool genall)
+void gen_moves(bitboard *bb, movelist *listptr, lnentry *lnptr, bool genall)
 {
     listptr->count = 0;
     listptr->npcapt = 0;
-    listptr->lnptr = lnptr->move;
+    listptr->lnptr = lnptr;
     listptr->bb = bb;
     genmoves_capt(bb, listptr);
 

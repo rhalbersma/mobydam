@@ -30,6 +30,7 @@ extern int sprint_move(char *str, bitboard *mvptr);
 extern void print_move(bitboard *mvptr);
 extern int sprint_move_long(char *str, movelist *listptr, int m);
 extern void print_move_long(movelist *listptr, int m);
+extern int sprint_move_hub(char *str, bitboard *mvptr);
 extern int sprint_board(char *str, bitboard *bb);
 extern void print_board(bitboard *bb);
 extern bool is_draw(bitboard *startbb, int ply, char *descr);

@@ -73,7 +73,7 @@ void init_book(char *bookfile)
         book_size = 0;
         return;
     }
-    printf("%" PRIu64 " book positions loaded from %s\n", book_size, bookfile);
+    logf("%" PRIu64 " book positions loaded from %s\n", book_size, bookfile);
     return;
 }
 
@@ -173,7 +173,7 @@ bool get_bookmove(movelist *listptr)
         }
         if (x >= 0)
         {
-            printf("get_bookmove: only poor moves found\n");
+            logf("get_bookmove: only poor moves found\n");
             return FALSE;
         }
     }
@@ -184,9 +184,9 @@ bool get_bookmove(movelist *listptr)
         if (bb_compare(&listptr->move[m], bptr) == EQUAL)
         {
 #ifdef _DEBUG
-            printf("book move is ");
+            logf("book move is ");
             print_move(&listptr->move[m]);
-            printf("\n");
+            logf("\n");
 #endif
             /* swap move to head of list */
             move = listptr->move[m];

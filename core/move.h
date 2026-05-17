@@ -64,4 +64,4 @@ typedef struct {
     bitboard move[128]; /* the new boards resulting from the moves */
 } movelist;
 
-extern void gen_moves(bitboard *bb, movelist *listptr, lnlist *lnptr, bool genall);
+extern void gen_moves(bitboard *bb, movelist *listptr, lnentry *lnptr, bool genall);

@@ -83,6 +83,9 @@ s32 db_threshold;              /* egdb win/loss score cutoff threshold */
 u32 start_tick;                /* time tick at start of search */
 u32 last_tick;                 /* most recent time tick */
 u32 think_time;                /* time budget in milliseconds */
+bool move_immediate;           /* no need to search */
+
+int num_threads = 1;           /* number of search threads to use */
 
 /* clear history array */
 void clear_hist(void)
@@ -115,6 +118,7 @@ static void fade_hist(void)
 /* d = tree depth (distance from leaves) */
 /* bestmove = the best move from the tt */
 /* kilptr -> the current ply's killer store */
+/* tid = thread id */
 __inline__
 static void sort_moves(movelist *listptr, int d, int bestmove, kilst *kilptr, int tid)
 {
@@ -233,6 +237,21 @@ static void sort_moves(movelist *listptr, int d, int bestmove, kilst *kilptr, in
     }
 }
 
+/* count total nodes visited in current search */
+/* returns: the count */
+static u64 total_nodes(void)
+{
+    int tid;
+    u64 nodes;
+
+    nodes = 0;
+    for (tid = 0; tid < num_threads; tid++)
+    {
+        nodes += thread_info[tid].node;
+    }
+    return nodes;
+}
+
 /* do the recursive principal variation search */
 /* bb -> current board */
 /* ply = ply level */
@@ -245,10 +264,11 @@ static void sort_moves(movelist *listptr, int d, int bestmove, kilst *kilptr, in
 static s32 pv_search(bitboard *bb, int ply, int depth, s32 alpha, s32 beta, bool cut, int tid)
 {
     movelist list;
-    u32 tick;
+    u32 tick, used;
     int bestmove;
     s32 origalpha, best, merit;
     int d, m, bestm, pcnt;
+    char nrmoves[12];
 
     debugf("pv_search enter ply=%d depth=%d side=%d\n",
            ply, depth, bb->side);
@@ -266,17 +286,43 @@ static s32 pv_search(bitboard *bb, int ply, int depth, s32 alpha, s32 beta, bool
                 {
                     /* time check */
                     if (tick - start_tick >= think_time ||
-                        (test_time != 0 && tick - start_tick >= test_time))
+                        (test_time != 0 && tick - start_tick >= test_time) ||
+                        (test_nodes != 0 && total_nodes() >= test_nodes))
                     {
-                        debugf("pv_search time limit reached ply=%d depth=%d\n",
+                        debugf("pv_search limit reached ply=%d depth=%d\n",
                                ply, depth);
+                        main_event.movenow = TRUE;
+                        return ABORT;
+                    }
+                }
+                else if (ponder_hit)
+                {
+                    /* continue current search, now in our time */
+                    logf("ponder hit received\n");
+                    print_board(&ponder_move);
+                    used = tick - move_tick;
+                    timeused_opponent += used;
+                    strcpy(nrmoves, "unlimited");
+                    if (playtime_moves > 0)
+                    {
+                        sprintf(nrmoves, "%d", timeleft_moves - oppmoves_first);
+                    }
+                    logf("opponent used %u ms, total %u ms, %s moves left\n",
+                         used, timeused_opponent, nrmoves);
+                    fflush(fp_log);
+                    move_tick = start_tick = tick;
+                    our_side = side_moving;
+                    ponder_state = FALSE;
+                    ponder_hit = FALSE;
+                    if (move_immediate)
+                    {
                         main_event.movenow = TRUE;
                         return ABORT;
                     }
                 }
                 /* event check every ms */
                 poll_event(0);
-                if (main_event.any)
+                if (main_event_any)
                 {
                     debugf("pv_search event occurred ply=%d depth=%d\n",
                            ply, depth);
@@ -286,10 +332,16 @@ static s32 pv_search(bitboard *bb, int ply, int depth, s32 alpha, s32 beta, bool
         }
         else /* extra threads check for reasons to abort */
         {
-            if (main_event.any)
+            if (main_event_any)
             {
                 debugf("pv_search thread event occurred ply=%d depth=%d\n",
                        ply, depth);
+                return ABORT;
+            }
+            if (thread_info[0].depth > thread_info[tid].depth)
+            {
+                /* main thread has started deeper iterative search, */
+                /* this extra thread should abandon current depth */
                 return ABORT;
             }
         }
@@ -391,7 +443,7 @@ static s32 pv_search(bitboard *bb, int ply, int depth, s32 alpha, s32 beta, bool
 
 #ifdef CUT
         /* bad move pruning; poor man's ProbCut in the style of Scan 2.0 */
-        m = VAL_MAN*9/10; /* margin */
+        m = VAL_MAN*(depth + 8)/32; /* margin */
 
         /* not too close to leaf depth, non-pv node, no db win */
         if (!cut && depth > 2 && alpha + 1 == beta && beta < INFIN - MAXPLY - m)
@@ -634,7 +686,7 @@ static int pv_search0(int depth, movelist *listptr, s32 *scores, int tid)
     thread_info[tid].depth = depth;
     if (verbose_info)
     {
-        printf("%u t%d starting depth %d\n",
+        logf("%u t%d starting depth %d\n",
                last_tick - start_tick, tid, depth);
     }
 
@@ -643,12 +695,12 @@ static int pv_search0(int depth, movelist *listptr, s32 *scores, int tid)
 #ifdef _DEBUG
     if (debug_info)
     {
-        printf("pv_search0 ");
+        logf("pv_search0 ");
         for (m = 0; m < listptr->count; m++)
         {
             print_move(&listptr->move[m]);
         }
-        printf("\n");
+        logf("\n");
     }
     if (listptr->count == 0)
     {
@@ -682,6 +734,8 @@ static int pv_search0(int depth, movelist *listptr, s32 *scores, int tid)
         set_budget(&listptr->move[0], 0, scores[0], iter0_score);
     }
 
+    fflush(fp_log); /* engine log file */
+
     /* build first tree level */
     thread_info[tid].nonleaf++;
     alpha = -INFIN;
@@ -698,8 +752,19 @@ static int pv_search0(int depth, movelist *listptr, s32 *scores, int tid)
     if (verbose_info)
     {
         sprint_pv(str, &listptr->move[0]);
-        printf("%u t%d %d.%d score=%d pv=%s",
+        logf("%u t%d %d.%d score=%d pv=%s",
                last_tick - start_tick, tid, depth, 0, best, str);
+    }
+    if (prot_hub && tid == 0)
+    {
+        char info[512];
+
+        sprint_pv_hub(str, &listptr->move[0]);
+        sprintf(info, "info depth=%d score=%.4lf nodes=%"
+                PRIu64 " time=%.3lf pv=\"%s\"",
+                depth, (double)best/10000.0, total_nodes(),
+                (double)(last_tick - start_tick)/1000.0, str);
+        hub_send(info);
     }
 
     scores[0] = best;
@@ -712,13 +777,13 @@ static int pv_search0(int depth, movelist *listptr, s32 *scores, int tid)
             /* this extra thread should abandon current depth */
             if (verbose_info)
             {
-                printf("%u t%d abandoning depth %d\n",
+                logf("%u t%d abandoning depth %d\n",
                        last_tick - start_tick, tid, depth);
             }
             return m;
         }
 
-        fflush(stdout);
+        fflush(fp_log); /* engine log file */
 
         /* raise lower bound */
         if (best > alpha)
@@ -751,7 +816,7 @@ static int pv_search0(int depth, movelist *listptr, s32 *scores, int tid)
                 /* this extra thread should abandon current depth */
                 if (verbose_info)
                 {
-                    printf("%u t%d abandoning depth %d\n",
+                    logf("%u t%d abandoning depth %d\n",
                            last_tick - start_tick, tid, depth);
                 }
                 return m;
@@ -762,9 +827,21 @@ static int pv_search0(int depth, movelist *listptr, s32 *scores, int tid)
             if (verbose_info)
             {
                 sprint_pv(str, &listptr->move[m]);
-                printf("%u t%d %d.%d merit=%d pv=%s",
+                logf("%u t%d %d.%d merit=%d pv=%s",
                        last_tick - start_tick, tid, depth, m, merit, str);
             }
+            if (prot_hub && tid == 0)
+            {
+                char info[512];
+
+                sprint_pv_hub(str, &listptr->move[m]);
+                sprintf(info, "info depth=%d score=%.4lf nodes=%"
+                        PRIu64 " time=%.3lf pv=\"%s\"",
+                        depth, (double)merit/10000.0, total_nodes(),
+                        (double)(last_tick - start_tick)/1000.0, str);
+                hub_send(info);
+            }
+
             /* pull the move to the head of the list, shifting the rest */
             /* so previous best moves stay near the front */
             move = listptr->move[m];
@@ -792,11 +869,11 @@ static int pv_search0(int depth, movelist *listptr, s32 *scores, int tid)
 
                 if (verbose_info)
                 {
-                    printf("%u t%d %d.%d re-search\n",
+                    logf("%u t%d %d.%d re-search\n",
                            last_tick - start_tick, tid, depth, m);
                 }
 
-                fflush(stdout);
+                fflush(fp_log); /* engine log file */
 
                 merit = -pv_search(&listptr->move[0], 1, d, -beta, -best, FALSE, tid);
 
@@ -816,8 +893,19 @@ static int pv_search0(int depth, movelist *listptr, s32 *scores, int tid)
             if (verbose_info)
             {
                 sprint_pv(str, &listptr->move[0]);
-                printf("%u t%d %d.%d new best=%d pv=%s",
+                logf("%u t%d %d.%d new best=%d pv=%s",
                        last_tick - start_tick, tid, depth, m, best, str);
+            }
+            if (prot_hub && tid == 0)
+            {
+                char info[512];
+
+                sprint_pv_hub(str, &listptr->move[0]);
+                sprintf(info, "info depth=%d score=%.4lf nodes=%"
+                        PRIu64 " time=%.3lf pv=\"%s\"",
+                        depth, (double)best/10000.0, total_nodes(),
+                        (double)(last_tick - start_tick)/1000.0, str);
+                hub_send(info);
             }
         }
         else
@@ -825,7 +913,7 @@ static int pv_search0(int depth, movelist *listptr, s32 *scores, int tid)
             if (verbose_info)
             {
                 sprint_move(str, &listptr->move[m]);
-                printf("%u t%d %d.%d score=%d move=%s\n",
+                logf("%u t%d %d.%d score=%d move=%s\n",
                        last_tick - start_tick, tid, depth, m, merit, str);
             }
         }
@@ -835,7 +923,7 @@ static int pv_search0(int depth, movelist *listptr, s32 *scores, int tid)
     if (verbose_info)
     {
         sprint_move(str, &listptr->move[0]);
-        printf("%u t%d %d.complete, score=%d move=%s\n",
+        logf("%u t%d %d.complete, score=%d move=%s\n",
                last_tick - start_tick, tid, depth, scores[0], str);
     }
     return listptr->count;
@@ -897,9 +985,9 @@ thread_think(void *arg)
 
         pv_search0(d, &tinfo->list, tinfo->scores, tinfo->tid);
 
-        fflush(stdout);
+        fflush(fp_log); /* engine log file */
 
-        if (main_event.any)
+        if (main_event_any)
         {
             /* search was interrupted */
             break; /* out of iteration */
@@ -965,6 +1053,11 @@ void stop_threads(void)
 
     /* reset 'time is up' event */
     main_event.movenow = FALSE;
+
+    if (verbose_info)
+    {
+        logf("%u search stopped\n", last_tick - start_tick);
+    }
 }
 
 /* recursive part of check if capture sequences are equivalent */
@@ -984,7 +1077,7 @@ static bool equiv_search(bitboard *bb, poslist *posptr)
         /* arrived at leaf depth, add this board to the list */
         if (posptr->count >= elements(posptr->pos))
         {
-            printf("equiv_search too complex\n");
+            logf("equiv_search too complex\n");
             return FALSE;
         }
         posptr->pos[posptr->count] = *bb;
@@ -1048,6 +1141,29 @@ static bool equiv_captures(movelist *listptr)
     return TRUE;
 }
 
+/* check if immediate move possible */
+/* listptr -> move list */
+/* returns: TRUE if can move now without search */
+static bool move_imm_ok(movelist *listptr)
+{
+    if (get_bookmove(listptr))
+    {
+        logf("book move selected\n");
+        return TRUE;
+    }
+    if (listptr->count == 1)
+    {
+        logf("only one valid move\n");
+        return TRUE;
+    }
+    if (equiv_captures(listptr))
+    {
+        logf("capture moves are all equivalent\n");
+        return TRUE;
+    }
+    return FALSE;
+}
+
 /* let engine determine the next move to be made */
 /* listptr -> move list; the best move will be put in front */
 /* maxdepth = ultimate iterative search depth */
@@ -1059,235 +1175,20 @@ void engine_think(movelist *listptr, int maxdepth)
     char str[7];
     s32 best, nextbest;
     int d, i, m;
+    u32 used;
+    char nrmoves[12];
 
-    if (get_bookmove(listptr))
+    move_immediate = move_imm_ok(listptr);
+    if (side_moving == our_side && move_immediate)
     {
-        printf("book move selected\n");
-    }
-    else if (listptr->count == 1)
-    {
-        printf("only one valid move, no need to search\n");
-    }
-    else if (equiv_captures(listptr))
-    {
-        printf("capture moves are all equivalent, no need to search\n");
-    }
-    else
-    {
-        memset(thread_info, 0, num_threads*sizeof thread_info[0]);
-        scores = thread_info[0].scores;
-        end_err = 0;
-
-        /* the caller generated the moves for the root node */
-        thread_info[0].movegen++;
-
-        start_tick = last_tick = get_tick();
-        fade_hist();
-
-        /* may cutoff at any 5- or 6-pc win/loss position encountered */
-        max_ply = MAXPLY;
-        db_threshold = INFIN - max_ply;
-        db_maxpc = 6;
-
-        start_threads(listptr, maxdepth);
-
-        /* iterative deepening */
-        m = 0;
-        for (d = 1; d <= maxdepth; d++)
-        {
-            m = pv_search0(d, listptr, scores, 0);
-
-            fflush(stdout);
-
-            if (main_event.any)
-            {
-                /* search was interrupted or time is up */
-                break; /* out of iteration */
-            }
-            if (test_depth != 0 && d >= test_depth)
-            {
-                /* depth limit reached */
-                break; /* out of iteration */
-            }
-
-            bb = &listptr->move[0];
-            if (bb->white == 0 || bb->black == 0)
-            {
-                printf("best move takes all opponent's pieces\n");
-                break;             /* no need for another iteration */
-            }
-
-            if (popcount(bb->white | bb->black) <= DTWENDPC)
-            {
-                if (endgame_dtw(&listptr->move[0], 1, &best))
-                {
-                    printf("best move's position is in dtw database\n");
-                    break;         /* no need for another iteration */
-                }
-            }
-
-            if (abs(scores[0]) > INFIN - MAXEXACT)
-            {
-                printf("found win or loss score from dtw database\n");
-                break; /* no need for another iteration */
-            }
-
-            nextbest = -INFIN;
-            for (i = 1; i < listptr->count; i++)
-            {
-                nextbest = max(nextbest, scores[i]);
-            }
-            if (nextbest < MAXEXACT - INFIN)
-            {
-                printf("remaining moves score a loss from dtw database\n");
-                break; /* no need for another iteration */
-            }
-
-            if (abs(scores[0]) > db_threshold)
-            {
-                /* found a winning/losing move from wdl database, */
-                /* search in next iteration for a quicker win / slower loss */
-                /* with fewer pieces, by adjusting the cutoff threshold */
-                if (abs(scores[0]) < INFIN - MAX5PLY)
-                {
-                    /* 6-pc win/loss found, now cutoff at any 5-pc win/loss */
-                    max_ply = MAX5PLY;
-                    db_maxpc = 5;
-                }
-                else
-                {
-                    /* 5-pc win/loss found, now keep searching for dtw */
-                    max_ply = MAXEXACT;
-                    db_maxpc = 4;
-                }
-                db_threshold = INFIN - max_ply;
-                printf("entering iteration %d with threshold=%d maxply=%d\n",
-                       d + 1, db_threshold, max_ply);
-            }
-        }
-
-        stop_threads();
-
-        if (main_event.any)
-        {
-            /* search was interrupted */
-            return;
-        }
-
-        for (i = 1; i < num_threads; i++)
-        {
-            if (thread_info[i].completed >= d)
-            {
-                /* another thread has advanced past main thread depth; */
-                /* use its best move and score instead if different */
-                for (m = 1; m < listptr->count; m++)
-                {
-                    if (bb_compare(&thread_info[i].list.move[0],
-                                   &listptr->move[m]) == EQUAL)
-                    {
-                        listptr->move[m] = listptr->move[0];
-                        listptr->move[0] = thread_info[i].list.move[0];
-                        if (listptr->lnptr != NULL)
-                        {                    /* long notation too, if present */
-                            moveln = listptr->lnptr[m];
-                            listptr->lnptr[m] = listptr->lnptr[0];
-                            listptr->lnptr[0] = moveln;
-                        }
-                        scores[m] = scores[0];
-                        scores[0] = thread_info[i].scores[0];
-                        if (verbose_info)
-                        {
-                            sprint_move(str, &listptr->move[0]);
-                            printf("choosing move=%sfrom t%d with completed ",
-                                   str, i);
-                            sprint_move(str, &listptr->move[m]);
-                            printf("depth %d instead of move=%sat depth %d\n",
-                                   thread_info[i].completed, str, d);
-                        }
-                    }
-                }
-                d = thread_info[i].completed;
-            }
-        }
-
-        if (verbose_info)
-        {
-            printf("tid, gencalls, evaluations, egdb dtw, wdl\n");
-            for (i = 0; i < num_threads; i++)
-            {
-                printf("t%d %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",
-                       i, thread_info[i].movegen, thread_info[i].eval,
-                       thread_info[i].dtw, thread_info[i].wdl);
-            }
-            printf("tid, nodes total, nonleaf, leaf\n");
-            for (i = 0; i < num_threads; i++)
-            {
-                printf("t%d %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",
-                       i, thread_info[i].node, thread_info[i].nonleaf,
-                       thread_info[i].node - thread_info[i].nonleaf);
-            }
-            printf("tid, tt probes, hits, bestmoves, stores\n");
-            for (i = 0; i < num_threads; i++)
-            {
-                printf("t%d %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",
-                       i, thread_info[i].ttprobe, thread_info[i].tthit,
-                       thread_info[i].ttbest, thread_info[i].ttstore);
-            }
-#ifdef CUT
-            printf("tid, cut tests, hits, probes\n");
-            for (i = 0; i < num_threads; i++)
-            {
-                printf("t%d %" PRIu64 " %" PRIu64 " %" PRIu64 "\n", i,
-                       thread_info[i].cuttst, thread_info[i].cuthit,
-                       thread_info[i].cutprobe);
-            }
-#endif
-#ifdef ETC
-            printf("tid, etc tests, hits, cuts\n");
-            for (i = 0; i < num_threads; i++)
-            {
-                printf("t%d %" PRIu64 " %" PRIu64 " %" PRIu64 "\n", i,
-                       thread_info[i].etctst, thread_info[i].etchit,
-                       thread_info[i].etccut);
-            }
-#endif
-        }
-        if (verbose_info || end_err != 0)
-        {
-            printf("egdb errors=%" PRIu64 "\n", end_err);
-        }
-        printf("reached depth=%d:%d score=%d\n", d, m, scores[0]);
-    }
-    return;
-}
-
-/* let engine ponder while it is the opponent's turn; */
-/* this fills the transposition table, speeding up the */
-/* next search for our side */
-/* bb -> current board */
-/* maxdepth = ultimate iterative search depth */
-/* returns: TRUE if further pondering still useful */
-bool engine_ponder(bitboard *bb, int maxdepth)
-{
-    int d;
-
-    if (verbose_info)
-    {
-        printf("starting pondering\n");
+        return;
     }
 
     memset(thread_info, 0, num_threads*sizeof thread_info[0]);
+    scores = thread_info[0].scores;
+    end_err = 0;
 
-    /* generate the moves for the root node */
-    gen_moves(bb, &thread_info[0].list, NULL, TRUE);
-    if (thread_info[0].list.count == 0)
-    {
-        if (verbose_info)
-        {
-            printf("pondering but no moves\n");
-        }
-        return FALSE;
-    }
+    /* the caller generated the moves for the root node */
     thread_info[0].movegen++;
 
     start_tick = last_tick = get_tick();
@@ -1298,33 +1199,251 @@ bool engine_ponder(bitboard *bb, int maxdepth)
     db_threshold = INFIN - max_ply;
     db_maxpc = 6;
 
-    start_threads(&thread_info[0].list, maxdepth);
+    d = maxdepth;
+    if (test_depth != 0 && test_depth < d)
+    {
+        d = test_depth;
+    }
+    start_threads(listptr, d);
 
     /* iterative deepening */
+    m = 0;
     for (d = 1; d <= maxdepth; d++)
     {
-        pv_search0(d, &thread_info[0].list, thread_info[0].scores, 0);
+        m = pv_search0(d, listptr, scores, 0);
 
-        fflush(stdout);
+        fflush(fp_log); /* engine log file */
 
-        if (main_event.any)
+        if (main_event_any)
         {
-            /* search was interrupted */
+            /* search was interrupted or time is up */
+            if (main_event.movenow && move_immediate)
+            {
+                /* ponder-hit, get book move (if any) in front */
+                get_bookmove(listptr);
+            }
             break; /* out of iteration */
+        }
+
+        if (side_moving != our_side)
+        {
+            /* still pondering, start next iteration */
+            continue;
+        }
+
+        if (test_depth != 0 && d >= test_depth)
+        {
+            /* depth limit reached */
+            break; /* out of iteration */
+        }
+
+        bb = &listptr->move[0];
+        if (bb->white == 0 || bb->black == 0)
+        {
+            logf("best move takes all opponent's pieces\n");
+            break;             /* no need for another iteration */
+        }
+
+        if (popcount(bb->white | bb->black) <= DTWENDPC)
+        {
+            if (endgame_dtw(&listptr->move[0], 1, &best))
+            {
+                logf("best move's position is in dtw database\n");
+                break;         /* no need for another iteration */
+            }
+        }
+
+        if (abs(scores[0]) > INFIN - MAXEXACT)
+        {
+            logf("found win or loss score from dtw database\n");
+            break; /* no need for another iteration */
+        }
+
+        nextbest = -INFIN;
+        for (i = 1; i < listptr->count; i++)
+        {
+            nextbest = max(nextbest, scores[i]);
+        }
+        if (nextbest < MAXEXACT - INFIN)
+        {
+            logf("remaining moves score a loss from dtw database\n");
+            break; /* no need for another iteration */
+        }
+
+        if (abs(scores[0]) > db_threshold)
+        {
+            /* found a winning/losing move from wdl database, */
+            /* search in next iteration for a quicker win / slower loss */
+            /* with fewer pieces, by adjusting the cutoff threshold */
+            if (abs(scores[0]) < INFIN - MAX5PLY)
+            {
+                /* 6-pc win/loss found, now cutoff at any 5-pc win/loss */
+                max_ply = MAX5PLY;
+                db_maxpc = 5;
+            }
+            else
+            {
+                /* 5-pc win/loss found, now keep searching for dtw */
+                max_ply = MAXEXACT;
+                db_maxpc = 4;
+            }
+            db_threshold = INFIN - max_ply;
+            logf("entering iteration %d with threshold=%d maxply=%d\n",
+                 d + 1, db_threshold, max_ply);
         }
     }
 
     stop_threads();
 
-    if (main_event.any)
+    if (main_event_any)
     {
         /* search was interrupted */
-        return TRUE;
+        return;
+    }
+
+    for (i = 1; i < num_threads; i++)
+    {
+        if (thread_info[i].completed >= d)
+        {
+            /* another thread has advanced past main thread depth; */
+            /* use its best move and score instead if different */
+            for (m = 1; m < listptr->count; m++)
+            {
+                if (bb_compare(&thread_info[i].list.move[0],
+                               &listptr->move[m]) == EQUAL)
+                {
+                    listptr->move[m] = listptr->move[0];
+                    listptr->move[0] = thread_info[i].list.move[0];
+                    if (listptr->lnptr != NULL)
+                    {                    /* long notation too, if present */
+                        moveln = listptr->lnptr[m];
+                        listptr->lnptr[m] = listptr->lnptr[0];
+                        listptr->lnptr[0] = moveln;
+                    }
+                    scores[m] = scores[0];
+                    scores[0] = thread_info[i].scores[0];
+                    if (verbose_info)
+                    {
+                        sprint_move(str, &listptr->move[0]);
+                        logf("choosing move=%sfrom t%d with completed ",
+                             str, i);
+                        sprint_move(str, &listptr->move[m]);
+                        logf("depth %d instead of move=%sat depth %d\n",
+                             thread_info[i].completed, str, d);
+                    }
+                }
+            }
+            d = thread_info[i].completed;
+        }
     }
 
     if (verbose_info)
     {
-        printf("pondering reached max depth\n");
+        logf("tid, gencalls, evaluations, egdb dtw, wdl\n");
+        for (i = 0; i < num_threads; i++)
+        {
+            logf("t%d %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",
+                 i, thread_info[i].movegen, thread_info[i].eval,
+                 thread_info[i].dtw, thread_info[i].wdl);
+        }
+        logf("tid, nodes total, nonleaf, leaf\n");
+        for (i = 0; i < num_threads; i++)
+        {
+            logf("t%d %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",
+                 i, thread_info[i].node, thread_info[i].nonleaf,
+                 thread_info[i].node - thread_info[i].nonleaf);
+        }
+        logf("tid, tt probes, hits, bestmoves, stores\n");
+        for (i = 0; i < num_threads; i++)
+        {
+            logf("t%d %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",
+                 i, thread_info[i].ttprobe, thread_info[i].tthit,
+                 thread_info[i].ttbest, thread_info[i].ttstore);
+        }
+#ifdef CUT
+        logf("tid, cut tests, hits, probes\n");
+        for (i = 0; i < num_threads; i++)
+        {
+            logf("t%d %" PRIu64 " %" PRIu64 " %" PRIu64 "\n", i,
+                 thread_info[i].cuttst, thread_info[i].cuthit,
+                 thread_info[i].cutprobe);
+        }
+#endif
+#ifdef ETC
+        logf("tid, etc tests, hits, cuts\n");
+        for (i = 0; i < num_threads; i++)
+        {
+            logf("t%d %" PRIu64 " %" PRIu64 " %" PRIu64 "\n", i,
+                 thread_info[i].etctst, thread_info[i].etchit,
+                 thread_info[i].etccut);
+        }
+#endif
     }
-    return FALSE;
+    if (verbose_info || end_err != 0)
+    {
+        logf("egdb errors=%" PRIu64 "\n", end_err);
+    }
+    logf("reached depth=%d:%d score=%d\n", d, m, scores[0]);
+
+    /* if still pondering, wait for the stop or ponder-hit */
+    while (ponder_state && !ponder_hit)
+    {
+        poll_event(100);
+        if (main_event_any)
+        {
+            return;
+        }
+    }
+    if (ponder_hit)
+    {
+        logf("ponder hit received\n");
+        print_board(&ponder_move);
+        used = get_tick() - move_tick;
+        timeused_opponent += used;
+        strcpy(nrmoves, "unlimited");
+        if (playtime_moves > 0)
+        {
+            sprintf(nrmoves, "%d", timeleft_moves - oppmoves_first);
+        }
+        logf("opponent used %u ms, total %u ms, %s moves left\n",
+             used, timeused_opponent, nrmoves);
+        move_tick = start_tick = get_tick();
+        our_side = side_moving;
+        ponder_state = FALSE;
+        ponder_hit = FALSE;
+    }
+    return;
+}
+
+/* find the ponder candidate move */
+/* bb -> the played move */
+/* out: mvptr -> the ponder candidate, if found */
+/* returns: TRUE if found */
+bool find_ponder(bitboard *bb, bitboard *mvptr)
+{
+    movelist list;
+    int bestmove = 0;
+    s32 score;
+
+    mvptr->parent = NULL;
+    /* generate all valid moves */
+    gen_moves(bb, &list, NULL, TRUE);
+    if (list.count == 0)
+    {
+        return FALSE;
+    }
+    if (list.count == 1)
+    {
+        *mvptr = list.move[0];
+        return TRUE;
+    }
+    /* find the bestmove, alpha- or beta-bound score is fine, too */
+    probe_tt(bb, 0, 0, INFIN, -INFIN, &score, &bestmove);
+#ifdef KIL
+    sort_moves(&list, 3, bestmove, &thread_info[0].killers[1], 0);
+#else
+    sort_moves(&list, 3, bestmove, NULL, 0);
+#endif
+    *mvptr = list.move[0];
+    return TRUE;
 }

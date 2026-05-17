@@ -22,8 +22,10 @@
 #include "core.h"
 
 ttentry *trans_tbl;   /* the transposition table */
+bool large_pg = FALSE;/* trans_tbl alloc'ed as large pages in Windows */
 u64 tt_mask;          /* masking unused addressing bits and slot selection */
 u64 hash_init;        /* initializer for hash function */
+int tt_size = 25;     /* exponent of transposition table size */
 
 /* flush transposition table */
 /* it gets a new initial value for the hash function, */
@@ -44,21 +46,18 @@ void wipe_tt(void)
     {
         trans_tbl[i].ttsig = 0;
     }
-    printf("wiped tt with %" PRIu64 " entries\n", i);
+    logf("wiped tt with %" PRIu64 " entries\n", i);
     hash_init = 0x0ecf2aaef2c937b6ULL;
 }
 
 /* allocate & initialize transposition table */
-/* ttentries = nr. of entries for transposition table (must be power of 2) */
 /* returns: TRUE if successful */
-bool init_tt(u64 ttentries)
+bool init_tt(void)
 {
     u64 i;
+    u64 ttentries;
 
-    if (ttentries < 4 || popcount(ttentries) > 1) /* insurance */
-    {
-        return FALSE;
-    }
+    ttentries = 1ULL << tt_size;
 
 #ifdef _WIN32
     LUID luid;
@@ -86,7 +85,8 @@ bool init_tt(u64 ttentries)
     }
     if (trans_tbl != NULL)
     {
-        printf("tt allocated with large pages\n");
+        logf("tt allocated with large pages\n");
+        large_pg = TRUE;
     }
     else
     {
@@ -114,7 +114,7 @@ bool init_tt(u64 ttentries)
 
     /* mask's 2 lsb's are zero, to have 4 slots per bucket (1 cache line) */
     tt_mask = ttentries - 4;
-    printf("created tt with %" PRIu64 " entries (2^%u), size=%" PRIu64 "MiB\n",
+    logf("created tt with %" PRIu64 " entries (2^%u), size=%" PRIu64 "MiB\n",
            ttentries, __builtin_ctzll(ttentries),
            ttentries*sizeof(ttentry)/1048576);
     /* force os to commit the memory now */
@@ -124,6 +124,37 @@ bool init_tt(u64 ttentries)
     }
     hash_init = 0x0ecf2aaef2c937b6ULL;
     return TRUE;
+}
+
+/* release transposition table memory */
+void free_tt(void)
+{
+#ifdef _DEBUG
+    u64 i, nzentry;
+
+    nzentry = 0;
+    for (i = 0; i < tt_mask + 4; i++)
+    {
+        if (trans_tbl[i].ttsig != 0)
+        {
+            nzentry++;
+        }
+    }
+    fprintf(stderr, "%" PRIu64 " / %" PRIu64 " non-zero tt entries\n",
+            nzentry, tt_mask + 4);
+#endif
+#ifdef _WIN32
+    if (large_pg)
+    {
+        VirtualFree(trans_tbl, 0, MEM_RELEASE);
+    }
+    else
+    {
+        _aligned_free(trans_tbl);
+    }
+#else
+    free(trans_tbl);
+#endif
 }
 
 /* probe transposition table for current board position */
@@ -145,14 +176,14 @@ bool probe_tt(bitboard *bb, int ply, int depth, s32 alpha, s32 beta, s32 *scorep
 
     /* scramble board position into a hash */
     a = bb->white + hash_init;
-    b = bb->black + hash_init;
+    b = bb->black;
     c = bb->kings + 0x9e3779b97f4a7c13ULL; /* "golden ratio", arbitrary value */
     mix64(a, b, c);
 
     ttbucket = &trans_tbl[c & tt_mask];
     key = b ^ -bb->side;
 
-    /* lockless check of max 4 slots for our signature */
+    /* Hyatt-style lockless check of max 4 slots for our signature */
     /* 4 slots share 1 cache line, so after retrieving the first one */
     /* from main memory, the other 3 are also cached, and fast to access */
 
@@ -245,7 +276,7 @@ void store_tt(bitboard *bb, int ply, int depth, s32 alpha, s32 beta, s32 score, 
 
     /* scramble board position into a hash */
     a = bb->white + hash_init;
-    b = bb->black + hash_init;
+    b = bb->black;
     c = bb->kings + 0x9e3779b97f4a7c13ULL; /* "golden ratio", arbitrary value */
     mix64(a, b, c);
 
@@ -339,6 +370,37 @@ static int sprint_pvmoves(char *str, bitboard *bb, int ply)
     return len;
 }
 
+/* like above, but in hub format, and no diagram */
+/* bb -> current board */
+/* ply = ply level */
+/* returns: nr. of chars written, excluding nul */
+static int sprint_pvmoves_hub(char *str, bitboard *bb, int ply)
+{
+    movelist list;
+    int bestmove;
+    s32 score;
+    int m, len = 0;
+
+    /* find next move, alpha- or beta-bound score is fine, too */
+    /* (20 is an arbitrary limit, also preventing cycles */
+    if (ply < 20 && probe_tt(bb, 0, 0, INFIN, -INFIN, &score, &bestmove))
+    {
+        /* generate all valid moves */
+        gen_moves(bb, &list, NULL, TRUE);
+        for (m = 0; m < list.count; m++)
+        {
+            if (move_square(&list.move[m], FROMTO) == bestmove)
+            {
+                len += sprint_move_hub(&str[len], &list.move[m]);
+                len += sprint_pvmoves_hub(&str[len], &list.move[m], ply + 1); /* recurse */
+                return len;
+            }
+        }
+    }
+    /* no bestmove found in transposition table or among valid moves */
+    return len;
+}
+
 /* print the principal variation to string */
 /* the ply0 move has been made, find the rest in the tt */
 /* str -> destination string, must be at least 356 chars */
@@ -350,5 +412,20 @@ int sprint_pv(char *str, bitboard *ply0mvptr)
 
     len = sprint_move(str, ply0mvptr);
     len += sprint_pvmoves(&str[len], ply0mvptr, 1);
+    return len;
+}
+
+/* print the principal variation to string in hub format */
+/* the ply0 move has been made, find the rest in the tt */
+/* str -> destination string, must be at least 356 chars */
+/* ply0mvptr -> the root move to start from */
+/* returns: nr. of chars written, excluding nul */
+int sprint_pv_hub(char *str, bitboard *ply0mvptr)
+{
+    int len;
+
+    len = sprint_move_hub(str, ply0mvptr);
+    len += sprint_pvmoves_hub(&str[len], ply0mvptr, 1);
+    str[--len] = '\0';    /* remove final space */
     return len;
 }

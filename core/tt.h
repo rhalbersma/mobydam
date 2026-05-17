@@ -48,9 +48,13 @@ typedef struct {
     };
 } ttentry;
 
+extern int tt_size;     /* exponent of transposition table size */
+
 extern void flush_tt(void);
 extern void wipe_tt(void);
-extern bool init_tt(u64 ttentries);
+extern bool init_tt(void);
+extern void free_tt(void);
 extern bool probe_tt(bitboard *bb, int ply, int depth, s32 alpha, s32 beta, s32 *scoreptr, int *bestptr);
 extern void store_tt(bitboard *bb, int ply, int depth, s32 alpha, s32 beta, s32 score, int bestmove);
 extern int sprint_pv(char *str, bitboard *ply0mvptr);
+extern int sprint_pv_hub(char *str, bitboard *ply0mvptr);
